@@ -92,6 +92,22 @@ No cloud request is made when `images` is empty or when `spec`, `designTokens`, 
 4. Apply `blocking` findings first, re-capture, and review at most 2 more rounds.
 5. On `skipped` or `busy`, record the reason and continue local implementation/testing.
 
+## Work model vs reviewer model
+
+These are separate routes:
+
+- **Main agent work model**: controlled by DSH `agent-default-model` (for example the local
+  `strata-abliterated/qwen3.8-...` model). It writes code and runs local tools and needs no cloud API key.
+- **visual-review reviewer**: controlled only by this plugin's `provider`/`model`
+  (for example `deepseek-official/deepseek-flash`). The plugin calls `ctx.llm.stream` in the background
+  with that explicit route; it does **not** switch the main agent or route local coding to the cloud.
+- `reviewer_provider` / `reviewer_model` in the submit response identify the reviewer.
+
+Enter the DeepSeek API key in DSH Web under **Settings → Models → DeepSeek official → API key**
+(or **Settings → Account & Balance → Add API Key**). Alternatively set `DEEPSEEK_API_KEY` in the
+DSH process environment or `$DSH_HOME/.env`; saved credentials take priority. Never put the key in
+plugin configuration or commit it to git.
+
 ## Model switching
 
 Change only `provider` and `model` to another DSH route that declares image input (via DSH's built-in DeepSeek adapter or `@deepseek-ai/dsh-llm-pi-ai` for OpenAI, Anthropic, or compatible gateways). The plugin's prompt, schema, limits, timeout, circuit breaker, and fail-open behavior stay unchanged.

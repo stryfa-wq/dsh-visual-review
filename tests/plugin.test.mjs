@@ -44,6 +44,7 @@ test('disabled plugin registers nothing; enabled tool exposes explicit input/out
     assert.ok(harness.tools.get('visual_review_result'))
     assert.match(tool.description, /3000 字符/)
     assert.match(tool.description, /2000 字符/)
+    assert.match(tool.description, /deepseek-official\/deepseek-flash/)
     assert.match(tool.description, new RegExp(fixture.shots.replaceAll('\\', '\\\\')))
     assert.equal(tool.parameters.properties.spec.maxLength, 3000)
     assert.equal(tool.parameters.properties.images.maxItems, 3)
@@ -70,6 +71,8 @@ test('submit returns immediately and background job produces validated JSON + ou
     )
     assert.equal(submitted.status, 'running')
     assert.ok(submitted.job_id.startsWith('visual-review-'))
+    assert.equal(submitted.reviewer_provider, 'deepseek-official')
+    assert.equal(submitted.reviewer_model, 'deepseek-flash')
     const job = harness.jobs.get(submitted.job_id)
     assert.ok(job)
     const outcome = await job.settledPromise

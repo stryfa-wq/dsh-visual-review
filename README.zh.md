@@ -157,6 +157,30 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 | `skipped` | 未配置/空数据/输入超限/无图片能力/超时/网络或输出错误/熔断/`loop_guard` | 记录原因，继续本地实现，不立即重试 |
 | `busy` | 已有评审任务在运行 | 继续本地工作，稍后读已有 `job_id` |
 
+## 本地工作模型 vs 云端评审模型
+
+两层模型完全分开：
+
+- **主 Agent 工作模型**：由 DSH `agent-default-model` 决定，例如本地 Qwen
+  `strata-abliterated/qwen3.8-flash-next-sc117-iq3_s-abliterated`，负责写代码、跑工具和本地任务，不需要云端 API Key。
+- **visual-review 评审模型**：只由插件的 `provider`/`model` 决定，例如
+  `deepseek-official/deepseek-flash`。插件在后台通过 `ctx.llm.stream` 显式使用这个路由，
+  **不会切换主 Agent，也不会把本地编码请求发到云端**。
+- 提交结果里的 `reviewer_provider` / `reviewer_model` 表示实际 reviewer；
+  结果 JSON 里的 `provider` / `model` 也只描述该次评审。
+
+### API Key
+
+不要把 API Key 写进插件配置或提交到仓库：
+
+- 在 DSH Web 中文界面：**设置 → 模型 → DeepSeek 官方 → API 密钥**，粘贴 DeepSeek API Key 并保存；
+- 或 **设置 → 账号与余额 → 添加 API Key**；
+- 也可在启动 DSH 的环境中设置 `DEEPSEEK_API_KEY`，或写入 `$DSH_HOME/.env` / 启动目录 `.env`
+  （DSH 的凭据解析顺序：已保存凭据优先，然后启动环境、`$cwd/.env`、`$DSH_HOME/.env`）。
+
+DeepSeek 官方 provider 使用的是 API Key 凭据；仅登录账号不会自动替代 `deepseek-official` 路由的 API Key。
+保存后新请求即可使用；如界面没刷新，重启 DSH。
+
 ## 模型切换
 
 模型由 DSH provider 配置决定，本插件只读取 `provider`/`model`。例如：

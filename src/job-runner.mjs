@@ -106,7 +106,9 @@ export function createReviewRuntime({ ctx, config }) {
       preflightOpenUntil = 0
       const jobId = jobs.start({
         kind: 'visual-review',
-        label: `visual review: ${input.page} (${loaded.images.length} image${loaded.images.length > 1 ? 's' : ''})`,
+        label:
+          `visual review [${config.provider}/${config.model}]: ${input.page} `
+          + `(${loaded.images.length} image${loaded.images.length > 1 ? 's' : ''})`,
         owner: exec?.agent?.id,
         toolCall: exec?.callId ? { callId: exec.callId, rootCallId: exec.rootCallId ?? exec.callId } : undefined,
         outputLimitBytes: 65536,
@@ -192,7 +194,11 @@ export function createReviewRuntime({ ctx, config }) {
         job_id: jobId,
         page: input.page,
         images: loaded.images.length,
-        message: '评审已在后台启动；继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果',
+        reviewer_provider: config.provider,
+        reviewer_model: config.model,
+        message:
+          `云端评审模型 ${config.provider}/${config.model} 已在后台启动（不是主工作模型）；`
+          + '继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果',
       }
     } catch (error) {
       const text = redactError(error instanceof Error ? error.message : String(error))
