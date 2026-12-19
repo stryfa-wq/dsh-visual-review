@@ -25,6 +25,7 @@ export function validReview(overrides = {}) {
     ],
     visual_issues: [],
     content_gaps: [],
+    product_suggestions: [],
     next_checks: ['验证空态和错误态'],
     privacy_flags: [],
     ...overrides,

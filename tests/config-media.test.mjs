@@ -11,10 +11,12 @@ import { VALID_PNG, makeFixture } from './helpers.mjs'
 test('config exposes explicit input/output character limits and validates bounds', () => {
   const config = normalizeConfig()
   assert.equal(config.enabled, false)
+  assert.equal(config.maxInputChars, 8000)
   assert.equal(config.maxInputChars, DEFAULTS.maxInputChars)
   assert.equal(config.maxOutputChars, DEFAULTS.maxOutputChars)
   assert.equal(config.maxTokens, DEFAULTS.maxTokens)
   assert.throws(() => normalizeConfig({ maxInputChars: 10 }), /maxInputChars/)
+  assert.throws(() => normalizeConfig({ maxInputChars: 8001 }), /maxInputChars/)
   assert.throws(() => normalizeConfig({ maxOutputChars: 999999 }), /maxOutputChars/)
   assert.throws(() => normalizeConfig({ maxImageBytes: 4096, maxTotalImageBytes: 1024 }), />= maxImageBytes/)
 })
@@ -62,19 +64,26 @@ test('review input uses character budgets and never includes absolute image path
     const ok = buildReviewInput(
       {
         page: 'ingest',
-        spec: '导入页必须显示文件选择和摘要',
-        designTokens: '{"accent":"#3DDC97"}',
+        projectSummary: 'RideWellYa 是面向个人骑友的骑行生物力学分析与 fitting 工具。',
+        userRequestSummary: '导入页必须显示文件选择和解析摘要。',
+        acceptance: '用户无需填写内部 ID 即可开始分析。',
+        styleSummary: '{"accent":"#3DDC97"}',
       },
       images,
       small,
     )
     assert.equal(ok.ok, true)
     assert.match(ok.text, /page\.png/)
+    assert.match(ok.text, /PRODUCT SUMMARY/)
+    assert.match(ok.text, /USER REQUEST SUMMARY/)
     assert.doesNotMatch(ok.text, new RegExp(fixture.shots.replaceAll('\\', '\\\\')))
 
     const tiny = normalizeConfig({ maxInputChars: 1024 })
     const tooLarge = buildReviewInput(
-      { spec: 'x'.repeat(1000), designTokens: 'y'.repeat(100) },
+      {
+        projectSummary: 'x'.repeat(1000),
+        userRequestSummary: 'y'.repeat(100),
+      },
       images,
       tiny,
     )
@@ -84,6 +93,9 @@ test('review input uses character budgets and never includes absolute image path
     const empty = buildReviewInput({ page: 'ingest' }, images, small)
     assert.equal(empty.ok, false)
     assert.equal(empty.reason, 'empty_review_input')
+    const missingUser = buildReviewInput({ projectSummary: '项目说明' }, images, small)
+    assert.equal(missingUser.ok, false)
+    assert.equal(missingUser.reason, 'empty_review_input')
   } finally {
     await fixture.cleanup()
   }

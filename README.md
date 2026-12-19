@@ -10,10 +10,12 @@ The local model keeps implementation ownership. This plugin sends bounded screen
 - Reviewer gets **no tools**: no shell, no file writes, no web tools. It only returns advisory JSON.
 - Runs through DSH background jobs. `visual_review_submit` returns immediately; read findings later with `visual_review_result` (or native `job_output`).
 - Tool descriptions, parameter bounds, and the reviewer system prompt are self-contained so the local model can use the plugin even without loading a skill.
-- Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap.
+- Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap of 8000.
 - Explicit output limits: fixed JSON schema, field lengths, issue count, output character cap, and `maxTokens`.
 - Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
-- Empty-data guard: at least one valid screenshot and at least one non-empty `spec` / `designTokens` / `rubric` is required; otherwise the call returns `skipped/empty_review_input` without contacting the cloud.
+- Required context: `projectSummary` (README/AGENTS summary) and `userRequestSummary` (current user request summary), plus optional `acceptance` and `styleSummary`, all within 8000 characters total.
+- Empty-data guard: at least one valid screenshot and both required summaries; otherwise the call returns `skipped/empty_review_input` without contacting the cloud.
+- `product_suggestions` are non-blocking and require `requires_human_approval: true`; the local model must not implement them automatically.
 - Loop guard: repeated invalid/empty submissions return `retryable: false` and temporarily enter `loop_guard` instead of retrying forever.
 - Disabled by default (`enabled: false`), so installing it does not change the active tool catalog until configured.
 
@@ -54,7 +56,7 @@ Override the `visual-review` row in your profile overlay or `cordis.patch.yml`:
     maxImages: 3
     maxImageBytes: 2097152
     maxTotalImageBytes: 4194304
-    maxInputChars: 8192
+    maxInputChars: 8000
     maxOutputChars: 4096
     maxTokens: 2048
     timeoutMs: 180000
@@ -72,7 +74,7 @@ Keep `allowedImageDirs` narrow (for example, `reports/screenshots`). An empty li
 | `maxImages` | `3` | 1–8 |
 | `maxImageBytes` | `2 MiB` | 1 KiB–32 MiB |
 | `maxTotalImageBytes` | `4 MiB` | >= `maxImageBytes`, up to 64 MiB |
-| `maxInputChars` | **8192** | 1024–16384; page + spec + designTokens + rubric |
+| `maxInputChars` | **8000** | 1024–8000; page + projectSummary + userRequestSummary + acceptance + styleSummary |
 | `maxOutputChars` | **4096** | 1024–8192; full JSON response |
 | `maxTokens` | `2048` | 256–8192 |
 | `timeoutMs` | `180000` | 100–600000 |
@@ -82,15 +84,19 @@ Keep `allowedImageDirs` narrow (for example, `reports/screenshots`). An empty li
 
 Input limits are written into the tool description and parameter schema. Output character limits are included in the reviewer system prompt and enforced locally. Oversized inputs are rejected as `skipped` before any model request.
 
-No cloud request is made when `images` is empty or when `spec`, `designTokens`, and `rubric` are all empty. Each `skipped` response is marked `retryable: false`; repeated invalid submissions trip a temporary `loop_guard`.
+Field budget (8000 total): `projectSummary <=2400`, `userRequestSummary <=2400`, `acceptance <=1400`, `styleSummary <=1600`, `page <=200`.
+
+No cloud request is made when `images` is empty or when `projectSummary` / `userRequestSummary` are missing. Each `skipped` response is marked `retryable: false`; repeated invalid submissions trip a temporary `loop_guard`.
 
 ## Usage
 
 1. Capture sanitized screenshots into `allowedImageDirs`.
-2. Call `visual_review_submit` with `images`, optional `page`, `spec`, `designTokens`, and `rubric`.
+2. Call `visual_review_submit` with `images`, `projectSummary`, `userRequestSummary`, and optional `page`, `acceptance`, `styleSummary`.
 3. Continue local work; read the result with `visual_review_result` (or the native `job_output` tool) after the completion notice.
 4. Apply `blocking` findings first, re-capture, and review at most 2 more rounds.
 5. On `skipped` or `busy`, record the reason and continue local implementation/testing.
+
+Each review job makes exactly one stateless cloud call: fixed system prompt + the bounded context + screenshots. It carries no DSH chat history, no previous review, and no tools. `visual_review_result` only reads the stored result locally and makes no cloud call.
 
 ## Work model vs reviewer model
 
@@ -118,7 +124,7 @@ Change only `provider` and `model` to another DSH route that declares image inpu
 - Only PNG, JPEG, WebP, and GIF bytes are accepted.
 - Reviewer requests declare no tools and cannot modify the workspace.
 - The plugin does not read environment variables or scan the repository.
-- Screenshots and caller-supplied spec text are sent to the configured provider. Use sample/redacted data; do not send secrets, real user data, raw GPS traces, or complete heart-rate series.
+- Screenshots and caller-supplied summaries are sent to the configured provider. Use sample/redacted data; do not send secrets, real user data, raw GPS traces, or complete heart-rate series.
 - Results are written locally under `outputDir`; error text is redacted and length-bounded.
 
 ## Development

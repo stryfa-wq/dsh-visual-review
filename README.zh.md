@@ -10,9 +10,11 @@
 - 评审调用**不提供任何工具**（无 bash、无文件写入、无网络工具），只返回 JSON 建议。
 - 通过 DSH background jobs 执行，`visual_review_submit` 立即返回 `job_id`；本地模型继续工作，完成后用 `visual_review_result`（或 `job_output`）读取结果。
 - 工具 description、参数限制和 reviewer system prompt 都内置完整引导；本地模型即使没有加载 skill 也能按工具说明正确使用。
-- 输入硬限制：图片目录白名单（realpath 防符号链接逃逸）、图片数量/单张/总量、PNG/JPEG/WebP/GIF magic bytes、总文本字符上限。
+- 输入硬限制：图片目录白名单（realpath 防符号链接逃逸）、图片数量/单张/总量、PNG/JPEG/WebP/GIF magic bytes、正文总字符上限 8000。
 - 输出硬限制：固定 JSON schema、字段长度、问题总数、输出字符上限和 `maxTokens`；不合法就降级为 `skipped`。
-- 空数据门禁：必须至少 1 张有效截图，且 `spec` / `designTokens` / `rubric` 至少一项非空；否则直接 `skipped/empty_review_input`，不调用云端。
+- 需求上下文：必填 `projectSummary`（README/AGENTS 的项目总结）和 `userRequestSummary`（用户本次需求总结）；可选 `acceptance` / `styleSummary`。总正文 ≤8000 字符。
+- 空数据门禁：必须至少 1 张有效截图 + 两项必填总结；否则直接 `skipped/empty_review_input`，不调用云端。
+- 云端评审输出 `product_suggestions`（非阻塞、`requires_human_approval=true`），本地模型不能自动实现。
 - 死循环保护：连续无效/空提交触发临时 `loop_guard`，返回 `retryable: false`，不要连续重试。
 - Fail-open：超时、网络错误、模型不支持图片、输出不合法、并发已满、连续失败熔断，都不会阻塞本地流程。
 - 默认 `enabled: false`，未启用不注册任何工具；启用后才进入工具目录。
@@ -59,7 +61,7 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
     maxImages: 3
     maxImageBytes: 2097152
     maxTotalImageBytes: 4194304
-    maxInputChars: 8192
+    maxInputChars: 8000
     maxOutputChars: 4096
     maxTokens: 2048
     timeoutMs: 180000
@@ -82,7 +84,7 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 | `maxImages` | `3` | 1–8 |
 | `maxImageBytes` | `2 MiB` | 1 KiB–32 MiB |
 | `maxTotalImageBytes` | `4 MiB` | 必须 `>= maxImageBytes`，上限 64 MiB |
-| `maxInputChars` | **8192** | 1024–16384；page + spec + designTokens + rubric 总字符 |
+| `maxInputChars` | **8000** | 1024–8000；page + projectSummary + userRequestSummary + acceptance + styleSummary 总字符 |
 | `maxOutputChars` | **4096** | 1024–8192；模型返回的完整 JSON 字符上限 |
 | `maxTokens` | `2048` | 256–8192；模型输出 token 上限 |
 | `timeoutMs` | `180000` | 100–600000；后台评审硬超时 |
@@ -92,7 +94,17 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 
 输入字符限制同时写入工具的 `description`/字段 schema；输出字符限制写入 reviewer system prompt，并强制校验实际返回的 JSON。超限直接 `skipped`，不会发超长请求。
 
-发送云端前还要求：`images` 至少一张有效截图，且 `spec`、`designTokens`、`rubric` 至少一项非空内容；缺任一项都不会调用云端。
+字段预算（合计正好 8000）：
+
+| 字段 | 必填 | 上限 |
+|---|---|---:|
+| `projectSummary` | 是 | 2400 |
+| `userRequestSummary` | 是 | 2400 |
+| `acceptance` | 否 | 1400 |
+| `styleSummary` | 否 | 1600 |
+| `page` | 否 | 200 |
+
+发送云端前还要求：`images` 至少一张有效截图，`projectSummary` 和 `userRequestSummary` 都非空；缺任一项都不会调用云端。
 
 ## 使用
 
@@ -103,9 +115,10 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 {
   "images": ["reports/screenshots/ingest-1440.png"],
   "page": "ingest",
-  "spec": "用户导入 TCX/GPX/FIT，查看摘要后开始分析",
-  "designTokens": "telemetry-dark; accent #3DDC97; 8pt grid",
-  "rubric": "禁止裸露 session_id/import_id；检查空态和错误态"
+  "projectSummary": "RideWellYa 是面向个人骑友的本地骑行生物力学分析与 fitting 工具；核心流程是导入骑行/视频数据、查看分析、获得 fitting 建议并生成报告。",
+  "userRequestSummary": "用户要求把数据接入页改成文件选择/拖入 TCX/GPX/FIT，显示解析摘要后一键开始分析；禁止要求用户手填 session_id 或 file_path。",
+  "acceptance": "用户无需填写内部 ID 即可导入；空态、解析中、错误态、成功态都有明确说明；摘要展示距离、时长、心率/功率覆盖情况。",
+  "styleSummary": "telemetry-dark；主强调色 #3DDC97；8pt grid；等宽数字；克制阴影。"
 }
 ```
 
@@ -117,11 +130,18 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
   "job_id": "visual-review-xxxxxxxxxxxxxxxx",
   "page": "ingest",
   "images": 1,
-  "message": "评审已在后台启动；继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果"
+  "reviewer_provider": "deepseek-official",
+  "reviewer_model": "deepseek-flash",
+  "message": "云端评审模型 deepseek-official/deepseek-flash 已在后台启动（不是主工作模型）；继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果"
 }
 ```
 
 4. 继续本地工作；收到完成通知或到检查点时，用 `visual_review_result` 读取该 `job_id`（也可使用 DSH 原生 `job_output`）。
+   `visual_review_result` 只读本地保存的结果，不会再次请求云端。
+
+每次 `visual_review_submit` 只触发**一次无状态云端调用**：固定 system prompt + 本次 8000 字符上下文 + 截图。
+它不带 DSH 聊天历史、不带上一轮评审、也没有工具循环；不同次提交之间互不记忆。要延续上一轮，必须在新的 `userRequestSummary`/`acceptance` 中显式写入上一轮结论与修改点。
+
 5. 结果形如：
 
 ```json
@@ -142,6 +162,14 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
   ],
   "visual_issues": [],
   "content_gaps": [],
+  "product_suggestions": [
+    {
+      "idea": "在导入页增加最近三次骑行快捷入口",
+      "why": "减少重复选择文件的步骤",
+      "evidence": "当前页面只有文件选择，没有最近记录",
+      "requires_human_approval": true
+    }
+  ],
   "next_checks": ["验证空态和错误态"],
   "privacy_flags": [],
   "outputPath": "/absolute/path/reports/visual-review/visual-review-xxxxxxxxxxxxxxxx.json"
@@ -206,7 +234,7 @@ model: <vision-capable-model>
 
 - 只读取 `allowedImageDirs` 内真实路径；符号链接逃逸、重复图片、超大图片、非图片格式全部拒绝。
 - 调度给 reviewer 的请求不包含工具声明，reviewer 无法写文件或执行命令；结果只作为建议。
-- 插件不会扫描仓库或读取环境变量；但 `spec`/`designTokens`/`rubric` 由调用方提供，务必放入脱敏后的样例数据。
+- 插件不会扫描仓库或读取环境变量；但 `projectSummary` / `userRequestSummary` / `acceptance` / `styleSummary` 由调用方提供，务必放入脱敏后的样例数据。
 - 图片和文本会发送到配置的模型 provider；不要提交真实用户隐私、密钥、原始 GPS 轨迹或完整心率序列。
 - 结果文件保存在本地 `outputDir`，错误消息会脱敏后返回，长度受限。
 

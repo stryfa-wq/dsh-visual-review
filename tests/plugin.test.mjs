@@ -23,11 +23,23 @@ function enabledConfig(fixture, extra = {}) {
     allowedImageDirs: [fixture.shots],
     outputDir: fixture.outputDir,
     maxImages: 3,
-    maxInputChars: 2048,
+    maxInputChars: 8000,
     maxOutputChars: 4096,
     maxTokens: 512,
     timeoutMs: 5000,
     ...extra,
+  }
+}
+
+function validArgs(fixture, overrides = {}) {
+  return {
+    images: [fixture.imagePath],
+    page: 'ingest',
+    projectSummary: 'RideWellYa 是面向个人骑友的骑行生物力学分析与 fitting 工具。',
+    userRequestSummary: '用户需要导入 TCX/GPX/FIT，看到解析摘要后开始分析。',
+    acceptance: '用户无需填写 session_id；空态和错误态有说明。',
+    styleSummary: 'telemetry-dark; accent #3DDC97',
+    ...overrides,
   }
 }
 
@@ -45,8 +57,12 @@ test('disabled plugin registers nothing; enabled tool exposes explicit input/out
     assert.match(tool.description, /3000 字符/)
     assert.match(tool.description, /2000 字符/)
     assert.match(tool.description, /deepseek-official\/deepseek-flash/)
+    assert.match(tool.description, /projectSummary/)
     assert.match(tool.description, new RegExp(fixture.shots.replaceAll('\\', '\\\\')))
-    assert.equal(tool.parameters.properties.spec.maxLength, 3000)
+    assert.equal(tool.parameters.properties.projectSummary.maxLength, 2400)
+    assert.equal(tool.parameters.properties.userRequestSummary.maxLength, 2400)
+    assert.equal(tool.parameters.properties.acceptance.maxLength, 1400)
+    assert.equal(tool.parameters.properties.styleSummary.maxLength, 1600)
     assert.equal(tool.parameters.properties.images.maxItems, 3)
     harness.dispose()
     assert.equal(harness.tools.size, 0)
@@ -60,15 +76,7 @@ test('submit returns immediately and background job produces validated JSON + ou
   try {
     const harness = createHarness(enabledConfig(fixture))
     const tool = harness.tools.get('visual_review_submit')
-    const submitted = await tool.execute(
-      {
-        images: [fixture.imagePath],
-        page: 'ingest',
-        spec: '用户导入 TCX/GPX/FIT，并看到摘要后开始分析',
-        designTokens: '{"accent":"#3DDC97"}',
-      },
-      execFor(fixture),
-    )
+    const submitted = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(submitted.status, 'running')
     assert.ok(submitted.job_id.startsWith('visual-review-'))
     assert.equal(submitted.reviewer_provider, 'deepseek-official')
@@ -102,24 +110,33 @@ test('over-limit input is skipped before job creation; concurrent submit returns
   const fixture = await makeFixture()
   try {
     const deferred = deferredStream('{"verdict":')
-    const harness = createHarness(enabledConfig(fixture), { stream: () => deferred.stream })
+    const harness = createHarness(
+      enabledConfig(fixture, { maxInputChars: 2048 }),
+      { stream: () => deferred.stream },
+    )
     const tool = harness.tools.get('visual_review_submit')
     const tooLarge = await tool.execute(
-      { images: [fixture.imagePath], spec: 'x'.repeat(2000), designTokens: 'y'.repeat(100) },
+      validArgs(fixture, {
+        projectSummary: 'x'.repeat(1200),
+        userRequestSummary: 'y'.repeat(1000),
+      }),
       execFor(fixture),
     )
     assert.equal(tooLarge.status, 'skipped')
     assert.equal(tooLarge.reason, 'input_too_large')
     assert.equal(tooLarge.retryable, false)
     assert.equal(harness.jobs.size, 0)
-    const empty = await tool.execute({ images: [fixture.imagePath] }, execFor(fixture))
+    const empty = await tool.execute(
+      validArgs(fixture, { projectSummary: '', userRequestSummary: '' }),
+      execFor(fixture),
+    )
     assert.equal(empty.status, 'skipped')
     assert.equal(empty.reason, 'empty_review_input')
     assert.equal(harness.jobs.size, 0)
 
-    const first = await tool.execute({ images: [fixture.imagePath], spec: 'small' }, execFor(fixture))
+    const first = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(first.status, 'running')
-    const second = await tool.execute({ images: [fixture.imagePath], spec: 'again' }, execFor(fixture))
+    const second = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(second.status, 'busy')
     assert.equal(second.active_job_id, first.job_id)
     const running = await harness.tools.get('visual_review_result').execute(
@@ -149,7 +166,7 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
       { stream: hanging },
     )
     const tool = harness.tools.get('visual_review_submit')
-    const first = await tool.execute({ images: [fixture.imagePath], spec: 'spec' }, execFor(fixture))
+    const first = await tool.execute(validArgs(fixture), execFor(fixture))
     const outcome = await harness.jobs.get(first.job_id).settledPromise
     assert.equal(outcome.status, 'completed')
     assert.equal(JSON.parse(outcome.result).reason, 'timeout')
@@ -159,7 +176,7 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
     )
     assert.equal(timedOut.status, 'skipped')
     assert.equal(timedOut.reason, 'timeout')
-    const blocked = await tool.execute({ images: [fixture.imagePath], spec: 'spec' }, execFor(fixture))
+    const blocked = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(blocked.status, 'skipped')
     assert.equal(blocked.reason, 'circuit_open')
 
@@ -182,7 +199,7 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
       { stream: hanging },
     )
     const secondTool = secondHarness.tools.get('visual_review_submit')
-    const active = await secondTool.execute({ images: [fixture.imagePath], spec: 'spec' }, execFor(fixture))
+    const active = await secondTool.execute(validArgs(fixture), execFor(fixture))
     secondHarness.dispose()
     const killed = await secondHarness.jobs.get(active.job_id).settledPromise
     assert.equal(killed.status, 'killed')

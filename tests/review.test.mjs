@@ -6,15 +6,39 @@ import { runReview } from '../src/review.mjs'
 import { VALID_PNG, textStream, validReview } from './helpers.mjs'
 
 test('review schema accepts fenced JSON and rejects limits/conflicts', () => {
-  const valid = parseReviewText(`\`\`\`json\n${JSON.stringify(validReview())}\n\`\`\``, 16384)
+  const valid = parseReviewText(`\`\`\`json\n${JSON.stringify(validReview())}\n\`\`\``, 4096)
   assert.equal(valid.ok, true)
   assert.equal(valid.value.verdict, 'needs_revision')
+  assert.deepEqual(valid.value.product_suggestions, [])
+
+  const suggested = parseReviewText(
+    JSON.stringify(validReview({
+      product_suggestions: [{
+        idea: '增加最近骑行快捷入口',
+        why: '减少重复选择文件的步骤',
+        evidence: '当前页面只有文件选择',
+        requires_human_approval: true,
+      }],
+    })),
+    4096,
+  )
+  assert.equal(suggested.ok, true)
+  assert.equal(suggested.value.product_suggestions[0].requires_human_approval, true)
+
+  const unapproved = parseReviewText(
+    JSON.stringify(validReview({
+      product_suggestions: [{ idea: 'x', why: 'y', evidence: 'z' }],
+    })),
+    4096,
+  )
+  assert.equal(unapproved.ok, false)
+  assert.equal(unapproved.reason, 'invalid_review_json')
 
   const long = parseReviewText(`{"verdict":"pass","summary":"${'x'.repeat(1200)}"}`, 256)
   assert.equal(long.ok, false)
   assert.equal(long.reason, 'output_too_long')
 
-  const conflict = parseReviewText(JSON.stringify(validReview({ verdict: 'pass' })), 16384)
+  const conflict = parseReviewText(JSON.stringify(validReview({ verdict: 'pass' })), 4096)
   assert.equal(conflict.ok, false)
   assert.equal(conflict.reason, 'invalid_review_json')
   assert.match(conflict.message, /blocking/)
@@ -47,8 +71,8 @@ test('review call carries provider/model, images, temperature, tools-off and exp
     model: 'deepseek-flash',
     reasoningEffort: 'low',
     images: [{ bytes: VALID_PNG, mediaType: 'image/png', name: 'page.png' }],
-    userText: 'PAGE: ingest\nSPEC: choose a file',
-    maxInputChars: 2048,
+    userText: 'PAGE: ingest\nPRODUCT SUMMARY: RideWellYa\nUSER REQUEST SUMMARY: choose a file',
+    maxInputChars: 8000,
     maxOutputChars: 4096,
     maxTokens: 512,
     signal: new AbortController().signal,
@@ -64,7 +88,7 @@ test('review call carries provider/model, images, temperature, tools-off and exp
   assert.equal(captured.temperature, 0)
   assert.equal(captured.reasoningEffort, 'low')
   assert.equal(captured.tools, undefined)
-  assert.match(captured.system, /2048 characters/)
+  assert.match(captured.system, /8000 characters/)
   assert.match(captured.system, /4096 characters/)
   assert.equal(captured.messages[0].content[0].type, 'text')
   assert.equal(captured.messages[0].content[1].type, 'image')
@@ -78,7 +102,7 @@ test('non-vision and provider failures downgrade to skipped', async () => {
     model: 'm',
     images: [{ bytes: VALID_PNG, mediaType: 'image/png', name: 'page.png' }],
     userText: 'SPEC',
-    maxInputChars: 2048,
+    maxInputChars: 8000,
     maxOutputChars: 4096,
     maxTokens: 512,
     signal: new AbortController().signal,

@@ -1,6 +1,6 @@
 {
   "name": "@stryfa-wq/dsh-visual-review",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Review-only, fail-open visual UI review plugin for DeepSeek Harness (DSH): background screenshot critique via any image-capable DSH model.",
   "type": "module",
   "license": "MIT",

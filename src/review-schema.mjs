@@ -4,10 +4,12 @@ const TOP_KEYS = new Set([
   'blocking',
   'visual_issues',
   'content_gaps',
+  'product_suggestions',
   'next_checks',
   'privacy_flags',
 ])
 const ISSUE_KEYS = new Set(['severity', 'screen', 'area', 'evidence', 'fix', 'acceptance'])
+const SUGGESTION_KEYS = new Set(['idea', 'why', 'evidence', 'requires_human_approval'])
 const VERDICTS = new Set(['pass', 'needs_revision', 'fail'])
 const SEVERITIES = new Set(['P0', 'P1', 'P2', 'P3'])
 
@@ -66,6 +68,30 @@ function validateStringArray(value, name, maxLength) {
   return value.map((item, index) => requireText(item, `${name}[${index}]`, maxLength))
 }
 
+function validateSuggestion(item, name) {
+  if (!isPlainObject(item)) throw new Error(`${name} 必须是对象`)
+  for (const key of Object.keys(item)) {
+    if (!SUGGESTION_KEYS.has(key)) throw new Error(`${name} 包含未知字段 ${key}`)
+  }
+  if (item.requires_human_approval !== true) {
+    throw new Error(`${name}.requires_human_approval 必须为 true`)
+  }
+  return {
+    idea: requireText(item.idea, `${name}.idea`, 300),
+    why: requireText(item.why, `${name}.why`, 300),
+    evidence: requireText(item.evidence, `${name}.evidence`, 300),
+    requires_human_approval: true,
+  }
+}
+
+function validateSuggestionArray(value, name) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 4) {
+    throw new Error(`${name} 必须是数组且最多 4 项`)
+  }
+  return value.map((item, index) => validateSuggestion(item, `${name}[${index}]`))
+}
+
 export function parseReviewText(rawText, maxOutputChars = 4096) {
   if (typeof rawText !== 'string' || rawText.trim() === '') {
     return fail('invalid_review_json', '评审模型没有返回文本')
@@ -96,6 +122,7 @@ export function parseReviewText(rawText, maxOutputChars = 4096) {
     const blocking = validateIssueArray(parsed.blocking, 'blocking')
     const visualIssues = validateIssueArray(parsed.visual_issues, 'visual_issues')
     const contentGaps = validateIssueArray(parsed.content_gaps, 'content_gaps')
+    const productSuggestions = validateSuggestionArray(parsed.product_suggestions, 'product_suggestions')
     if (blocking.length + visualIssues.length + contentGaps.length > 12) {
       throw new Error('问题总数超过 12 项上限')
     }
@@ -110,6 +137,7 @@ export function parseReviewText(rawText, maxOutputChars = 4096) {
         blocking,
         visual_issues: visualIssues,
         content_gaps: contentGaps,
+        product_suggestions: productSuggestions,
         next_checks: validateStringArray(parsed.next_checks, 'next_checks', 240),
         privacy_flags: validateStringArray(parsed.privacy_flags, 'privacy_flags', 240),
       },
