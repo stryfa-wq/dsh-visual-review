@@ -46,6 +46,11 @@ function validArgs(fixture, overrides = {}) {
 }
 
 test('disabled plugin registers nothing; enabled tool exposes explicit input/output limits', async () => {
+  const manifest = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const zhMeta = JSON.parse(await fs.readFile(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
+  assert.match(zhMeta.meta.description, /审计历史/)
+
   const disabled = createHarness({ enabled: false })
   assert.equal(disabled.tools.size, 0)
   disabled.dispose()
