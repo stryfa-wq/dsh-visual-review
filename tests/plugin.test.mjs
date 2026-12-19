@@ -41,8 +41,10 @@ test('disabled plugin registers nothing; enabled tool exposes explicit input/out
     const harness = createHarness(enabledConfig(fixture, { maxInputChars: 3000, maxOutputChars: 2000 }))
     const tool = harness.tools.get('visual_review_submit')
     assert.ok(tool)
-    assert.match(tool.description, /3000 characters/)
-    assert.match(tool.description, /2000 characters/)
+    assert.ok(harness.tools.get('visual_review_result'))
+    assert.match(tool.description, /3000 字符/)
+    assert.match(tool.description, /2000 字符/)
+    assert.match(tool.description, new RegExp(fixture.shots.replaceAll('\\', '\\\\')))
     assert.equal(tool.parameters.properties.spec.maxLength, 3000)
     assert.equal(tool.parameters.properties.images.maxItems, 3)
     harness.dispose()
@@ -75,6 +77,12 @@ test('submit returns immediately and background job produces validated JSON + ou
     const record = JSON.parse(outcome.result)
     assert.equal(record.status, 'ok')
     assert.equal(record.review.verdict, validReview().verdict)
+    const final = await harness.tools.get('visual_review_result').execute(
+      { job_id: submitted.job_id },
+      execFor(fixture),
+    )
+    assert.equal(final.status, 'ok')
+    assert.equal(final.review.verdict, validReview().verdict)
     assert.equal(harness.calls.saveImage.length, 1)
     assert.equal(harness.calls.llm.length, 1)
     assert.equal(harness.calls.llm[0].provider, 'deepseek-official')
@@ -106,6 +114,11 @@ test('over-limit input is skipped before job creation; concurrent submit returns
     const second = await tool.execute({ images: [fixture.imagePath], spec: 'again' }, execFor(fixture))
     assert.equal(second.status, 'busy')
     assert.equal(second.active_job_id, first.job_id)
+    const running = await harness.tools.get('visual_review_result').execute(
+      { job_id: first.job_id },
+      execFor(fixture),
+    )
+    assert.equal(running.status, 'running')
     deferred.release()
     await harness.jobs.get(first.job_id).settledPromise
     harness.dispose()
@@ -132,6 +145,12 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
     const outcome = await harness.jobs.get(first.job_id).settledPromise
     assert.equal(outcome.status, 'completed')
     assert.equal(JSON.parse(outcome.result).reason, 'timeout')
+    const timedOut = await harness.tools.get('visual_review_result').execute(
+      { job_id: first.job_id },
+      execFor(fixture),
+    )
+    assert.equal(timedOut.status, 'skipped')
+    assert.equal(timedOut.reason, 'timeout')
     const blocked = await tool.execute({ images: [fixture.imagePath], spec: 'spec' }, execFor(fixture))
     assert.equal(blocked.status, 'skipped')
     assert.equal(blocked.reason, 'circuit_open')

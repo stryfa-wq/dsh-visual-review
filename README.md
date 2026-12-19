@@ -8,7 +8,8 @@ The local model keeps implementation ownership. This plugin sends bounded screen
 
 - Uses DSH `ctx.llm`, not a hard-coded vendor API. Switch providers/models through DSH configuration.
 - Reviewer gets **no tools**: no shell, no file writes, no web tools. It only returns advisory JSON.
-- Runs through DSH background jobs. `visual_review_submit` returns immediately; read findings later with `job_output`.
+- Runs through DSH background jobs. `visual_review_submit` returns immediately; read findings later with `visual_review_result` (or native `job_output`).
+- Tool descriptions, parameter bounds, and the reviewer system prompt are self-contained so the local model can use the plugin even without loading a skill.
 - Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap.
 - Explicit output limits: fixed JSON schema, field lengths, issue count, output character cap, and `maxTokens`.
 - Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
@@ -83,7 +84,7 @@ Input limits are written into the tool description and parameter schema. Output 
 
 1. Capture sanitized screenshots into `allowedImageDirs`.
 2. Call `visual_review_submit` with `images`, optional `page`, `spec`, `designTokens`, and `rubric`.
-3. Continue local work; the result is available via the completion notice and `job_output`.
+3. Continue local work; read the result with `visual_review_result` (or the native `job_output` tool) after the completion notice.
 4. Apply `blocking` findings first, re-capture, and review at most 2 more rounds.
 5. On `skipped` or `busy`, record the reason and continue local implementation/testing.
 

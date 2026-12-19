@@ -1,25 +1,13 @@
-import fs from 'node:fs/promises'
-import path from 'node:path'
-
-import { resolveOutputDir } from './config.mjs'
 import { buildReviewInput } from './input.mjs'
 import { loadImages } from './media.mjs'
+import { skip } from './outcomes.mjs'
+import { createResultLookup } from './result-lookup.mjs'
+import { persistResult } from './results.mjs'
 import { redactError, runReview } from './review.mjs'
-
-function skip(reason, message, extra = {}) {
-  return { status: 'skipped', reason, message, ...extra }
-}
-
-async function persistResult(config, record) {
-  const directory = resolveOutputDir(config)
-  await fs.mkdir(directory, { recursive: true })
-  const target = path.join(directory, `${record.jobId}.json`)
-  await fs.writeFile(target, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-  return target
-}
 
 export function createReviewRuntime({ ctx, config }) {
   const active = new Map()
+  const results = new Map()
   let pendingStarts = 0
   let consecutiveFailures = 0
   let circuitOpenUntil = 0
@@ -101,7 +89,7 @@ export function createReviewRuntime({ ctx, config }) {
             killReason = reason || 'killed'
             controller.abort(new Error(killReason))
           }
-          active.set(job.id, { cancel })
+          active.set(job.id, { cancel, page: input.page })
           const timer = setTimeout(() => {
             timedOut = true
             controller.abort(new Error('review_timeout'))
@@ -149,6 +137,8 @@ export function createReviewRuntime({ ctx, config }) {
               } catch (error) {
                 warn('could not persist result', error)
               }
+              results.set(job.id, record)
+              while (results.size > 20) results.delete(results.keys().next().value)
               const serialized = JSON.stringify(record, null, 2)
               job.append(serialized, { channel: 'stdout' })
               return {
@@ -169,7 +159,7 @@ export function createReviewRuntime({ ctx, config }) {
         job_id: jobId,
         page: input.page,
         images: loaded.images.length,
-        message: '评审已在后台启动；继续本地工作，完成通知后用 job_output 读取 JSON 结果',
+        message: '评审已在后台启动；继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果',
       }
     } catch (error) {
       const text = redactError(error instanceof Error ? error.message : String(error))
@@ -192,5 +182,10 @@ export function createReviewRuntime({ ctx, config }) {
     }
   }
 
-  return { submit, dispose, stats }
+  return {
+    submit,
+    result: createResultLookup({ ctx, config, active, results, warn }),
+    dispose,
+    stats,
+  }
 }

@@ -8,7 +8,8 @@
 
 - 通过 DSH `ctx.llm` 路由调用模型，不写死 DeepSeek；后续可在 profile 中切换 OpenAI、Anthropic、自定义网关或其他支持图片的模型。
 - 评审调用**不提供任何工具**（无 bash、无文件写入、无网络工具），只返回 JSON 建议。
-- 通过 DSH background jobs 执行，提交工具立即返回 `job_id`；本地模型继续工作，完成通知后用现有 `job_output` 读取结果。
+- 通过 DSH background jobs 执行，`visual_review_submit` 立即返回 `job_id`；本地模型继续工作，完成后用 `visual_review_result`（或 `job_output`）读取结果。
+- 工具 description、参数限制和 reviewer system prompt 都内置完整引导；本地模型即使没有加载 skill 也能按工具说明正确使用。
 - 输入硬限制：图片目录白名单（realpath 防符号链接逃逸）、图片数量/单张/总量、PNG/JPEG/WebP/GIF magic bytes、总文本字符上限。
 - 输出硬限制：固定 JSON schema、字段长度、问题总数、输出字符上限和 `maxTokens`；不合法就降级为 `skipped`。
 - Fail-open：超时、网络错误、模型不支持图片、输出不合法、并发已满、连续失败熔断，都不会阻塞本地流程。
@@ -112,11 +113,11 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
   "job_id": "visual-review-xxxxxxxxxxxxxxxx",
   "page": "ingest",
   "images": 1,
-  "message": "评审已在后台启动；继续本地工作，完成通知后用 job_output 读取 JSON 结果"
+  "message": "评审已在后台启动；继续本地工作，完成后用 visual_review_result(job_id) 或 job_output 读取 JSON 结果"
 }
 ```
 
-4. 继续本地工作；收到完成通知或到检查点时，用 `job_output` 读取该 `job_id`。
+4. 继续本地工作；收到完成通知或到检查点时，用 `visual_review_result` 读取该 `job_id`（也可使用 DSH 原生 `job_output`）。
 5. 结果形如：
 
 ```json
@@ -147,7 +148,7 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 
 | 状态 | 含义 | 本地动作 |
 |---|---|---|
-| `running` | 已启动后台任务 | 继续本地工作，稍后用 `job_output` 读取 |
+| `running` | 已启动后台任务 | 继续本地工作，稍后用 `visual_review_result` 读取 |
 | `ok` | 评审成功，JSON 已校验 | 先修 `blocking`，最多再评审 2 轮 |
 | `skipped` | 未配置/输入超限/无图片能力/超时/网络或输出错误/熔断 | 记录原因，继续本地实现 |
 | `busy` | 已有评审任务在运行 | 继续本地工作，稍后读已有 `job_id` |
