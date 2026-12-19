@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Visual Review (Read-Only Background)",
+    "description": "Review redacted UI screenshots in the background with any image-capable DSH model and return a fixed JSON findings report. Input, output, and image limits are enforced; timeouts or failures never block local work.",
+    "detail": "README.md"
+  }
+}
