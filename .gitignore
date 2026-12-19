@@ -1,0 +1,5 @@
+node_modules/
+PLANS/
+*.tgz
+coverage/
+.DS_Store

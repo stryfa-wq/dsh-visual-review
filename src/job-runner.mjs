@@ -1,0 +1,196 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { resolveOutputDir } from './config.mjs'
+import { buildReviewInput } from './input.mjs'
+import { loadImages } from './media.mjs'
+import { redactError, runReview } from './review.mjs'
+
+function skip(reason, message, extra = {}) {
+  return { status: 'skipped', reason, message, ...extra }
+}
+
+async function persistResult(config, record) {
+  const directory = resolveOutputDir(config)
+  await fs.mkdir(directory, { recursive: true })
+  const target = path.join(directory, `${record.jobId}.json`)
+  await fs.writeFile(target, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+  return target
+}
+
+export function createReviewRuntime({ ctx, config }) {
+  const active = new Map()
+  let pendingStarts = 0
+  let consecutiveFailures = 0
+  let circuitOpenUntil = 0
+
+  const warn = (text, error) => {
+    ctx.logger?.warn?.(`visual-review: ${text}: ${redactError(error instanceof Error ? error.message : error)}`)
+  }
+
+  function circuitBlocked(now = Date.now()) {
+    if (circuitOpenUntil === 0) return null
+    if (circuitOpenUntil > now) {
+      return skip('circuit_open', '评审器连续失败处于冷却期，本地应继续执行', {
+        retry_after_ms: circuitOpenUntil - now,
+      })
+    }
+    circuitOpenUntil = 0
+    consecutiveFailures = 0
+    return null
+  }
+
+  function recordOutcome(result) {
+    if (result.status === 'ok') {
+      consecutiveFailures = 0
+      circuitOpenUntil = 0
+      return
+    }
+    if (result.reason === 'aborted' || result.reason === 'killed') return
+    consecutiveFailures += 1
+    if (consecutiveFailures >= config.circuitBreakerThreshold) {
+      circuitOpenUntil = Date.now() + config.circuitCooldownMs
+      consecutiveFailures = 0
+    }
+  }
+
+  async function submit(rawArgs, exec) {
+    if (!config.enabled) return skip('disabled', 'visual-review 未启用')
+    const blocked = circuitBlocked()
+    if (blocked) return blocked
+    if (!config.provider || !config.model) {
+      return skip('not_configured', '尚未配置 provider/model')
+    }
+    if (active.size + pendingStarts >= config.maxConcurrentJobs) {
+      return {
+        status: 'busy',
+        reason: 'busy',
+        active_job_id: active.keys().next().value,
+        message: '已有评审任务在运行；本地继续工作，稍后再试或读取现有任务',
+      }
+    }
+    if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+      return skip('invalid_input', '参数必须是对象')
+    }
+    const jobs = ctx.get?.('jobs') ?? ctx.jobs
+    if (!jobs || typeof jobs.start !== 'function') {
+      return skip('jobs_unavailable', 'DSH background jobs 服务不可用，需在 preset 中加载 tool-jobs')
+    }
+    pendingStarts += 1
+    try {
+      const cwd = exec?.agent?.session?.header?.cwd || process.cwd()
+      const loaded = await loadImages(rawArgs.images, config, cwd)
+      if (!loaded.ok) return skip(loaded.reason, loaded.message)
+      const input = buildReviewInput(rawArgs, loaded.images, config)
+      if (!input.ok) return skip(input.reason, input.message)
+      const jobId = jobs.start({
+        kind: 'visual-review',
+        label: `visual review: ${input.page} (${loaded.images.length} image${loaded.images.length > 1 ? 's' : ''})`,
+        owner: exec?.agent?.id,
+        toolCall: exec?.callId ? { callId: exec.callId, rootCallId: exec.rootCallId ?? exec.callId } : undefined,
+        outputLimitBytes: 65536,
+        run(job) {
+          const controller = new AbortController()
+          const startedAt = new Date().toISOString()
+          let killed = false
+          let killReason = ''
+          let timedOut = false
+          const cancel = reason => {
+            if (killed) return
+            killed = true
+            killReason = reason || 'killed'
+            controller.abort(new Error(killReason))
+          }
+          active.set(job.id, { cancel })
+          const timer = setTimeout(() => {
+            timedOut = true
+            controller.abort(new Error('review_timeout'))
+          }, config.timeoutMs)
+          const done = (async () => {
+            let result
+            try {
+              job.updateProgress(`reviewing with ${config.provider}/${config.model}`)
+              result = await runReview({
+                llm: ctx.llm,
+                attachments: ctx.attachments,
+                provider: config.provider,
+                model: config.model,
+                reasoningEffort: config.reasoningEffort,
+                images: loaded.images,
+                userText: input.text,
+                maxInputChars: config.maxInputChars,
+                maxOutputChars: config.maxOutputChars,
+                maxTokens: config.maxTokens,
+                signal: controller.signal,
+                sessionId: exec?.agent?.session?.id,
+              })
+              if (timedOut && result.status !== 'ok') result = skip('timeout', '评审超时，本地继续执行')
+            } catch (error) {
+              result = skip(
+                timedOut ? 'timeout' : 'internal_error',
+                redactError(error instanceof Error ? error.message : String(error)),
+              )
+            } finally {
+              clearTimeout(timer)
+              active.delete(job.id)
+            }
+            if (killed) return { status: 'killed', detail: killReason }
+            try {
+              recordOutcome(result)
+              const record = {
+                jobId: job.id,
+                page: input.page,
+                createdAt: startedAt,
+                finishedAt: new Date().toISOString(),
+                ...result,
+              }
+              try {
+                record.outputPath = await persistResult(config, record)
+              } catch (error) {
+                warn('could not persist result', error)
+              }
+              const serialized = JSON.stringify(record, null, 2)
+              job.append(serialized, { channel: 'stdout' })
+              return {
+                status: 'completed',
+                detail: result.status === 'ok' ? 'review ok' : `skipped: ${result.reason}`,
+                result: serialized,
+              }
+            } catch (error) {
+              warn('could not finalize result', error)
+              return { status: 'completed', detail: 'skipped: internal_error' }
+            }
+          })()
+          return { cancel, done }
+        },
+      })
+      return {
+        status: 'running',
+        job_id: jobId,
+        page: input.page,
+        images: loaded.images.length,
+        message: '评审已在后台启动；继续本地工作，完成通知后用 job_output 读取 JSON 结果',
+      }
+    } catch (error) {
+      const text = redactError(error instanceof Error ? error.message : String(error))
+      warn('could not start background job', error)
+      return skip('jobs_unavailable', `无法启动后台评审任务：${text}`)
+    } finally {
+      pendingStarts -= 1
+    }
+  }
+
+  function dispose() {
+    for (const job of active.values()) job.cancel('plugin_unloaded')
+  }
+
+  function stats() {
+    return {
+      activeJobs: active.size,
+      consecutiveFailures,
+      circuitOpenUntil,
+    }
+  }
+
+  return { submit, dispose, stats }
+}

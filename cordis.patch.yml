@@ -1,0 +1,22 @@
+# dsh-visual-review is disabled by default. Enable it in your profile overlay
+# after setting an image-capable provider/model and an explicit screenshot root.
+- insert:
+    - id: visual-review
+      name: '@stryfa-wq/dsh-visual-review'
+      config:
+        enabled: false
+        provider: ''
+        model: ''
+        reasoningEffort: ''
+        allowedImageDirs: []
+        outputDir: ''
+        maxImages: 3
+        maxImageBytes: 2097152
+        maxTotalImageBytes: 4194304
+        maxInputChars: 8192
+        maxOutputChars: 4096
+        maxTokens: 2048
+        timeoutMs: 180000
+        maxConcurrentJobs: 1
+        circuitBreakerThreshold: 3
+        circuitCooldownMs: 600000

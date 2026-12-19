@@ -1,0 +1,49 @@
+{
+  "name": "@stryfa-wq/dsh-visual-review",
+  "version": "0.1.0",
+  "description": "Review-only, fail-open visual UI review plugin for DeepSeek Harness (DSH): background screenshot critique via any image-capable DSH model.",
+  "type": "module",
+  "license": "MIT",
+  "author": "stryfa-wq",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stryfa-wq/dsh-visual-review.git"
+  },
+  "homepage": "https://github.com/stryfa-wq/dsh-visual-review#readme",
+  "bugs": {
+    "url": "https://github.com/stryfa-wq/dsh-visual-review/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "visual-review",
+    "ui-review",
+    "design-review",
+    "vision"
+  ],
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "skills",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "pack:check": "npm pack --dry-run"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

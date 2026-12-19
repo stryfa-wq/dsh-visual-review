@@ -1,0 +1,112 @@
+# dsh-visual-review
+
+Optional, read-only, fail-open visual UI review plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
+
+The local model keeps implementation ownership. This plugin sends bounded screenshot context to any image-capable DSH model in a background job, validates a fixed JSON response, and never blocks local work when review is unavailable.
+
+## Highlights
+
+- Uses DSH `ctx.llm`, not a hard-coded vendor API. Switch providers/models through DSH configuration.
+- Reviewer gets **no tools**: no shell, no file writes, no web tools. It only returns advisory JSON.
+- Runs through DSH background jobs. `visual_review_submit` returns immediately; read findings later with `job_output`.
+- Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap.
+- Explicit output limits: fixed JSON schema, field lengths, issue count, output character cap, and `maxTokens`.
+- Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
+- Disabled by default (`enabled: false`), so installing it does not change the active tool catalog until configured.
+
+> `dsh-experimental-auto-review` reviews tool calls for permission safety. This plugin reviews UI screenshots and content quality.
+
+## Requirements
+
+- Tested with `@deepseek-ai/dsh` `0.3.0-rc.2` with `dsh-jobs`, `dsh-tool-jobs`, `dsh-attachment-local`, and a configured image-capable LLM route.
+- Node.js `>= 20`.
+
+## Install
+
+```bash
+# Local checkout
+dsh plugin --profile web add /absolute/path/to/dsh-visual-review
+
+# From GitHub
+dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
+```
+
+Restart/reload DSH after installation. The package ships a `dsh.bundle.patch`; it starts disabled.
+
+## Enable
+
+Override the `visual-review` row in your profile overlay or `cordis.patch.yml`:
+
+```yaml
+- id: visual-review
+  name: '@stryfa-wq/dsh-visual-review'
+  config:
+    enabled: true
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: low
+    allowedImageDirs:
+      - /absolute/path/to/project/reports/screenshots
+    outputDir: /absolute/path/to/project/reports/visual-review
+    maxImages: 3
+    maxImageBytes: 2097152
+    maxTotalImageBytes: 4194304
+    maxInputChars: 8192
+    maxOutputChars: 4096
+    maxTokens: 2048
+    timeoutMs: 180000
+    maxConcurrentJobs: 1
+    circuitBreakerThreshold: 3
+    circuitCooldownMs: 600000
+```
+
+Keep `allowedImageDirs` narrow (for example, `reports/screenshots`). An empty list rejects all images.
+
+## Limits
+
+| Field | Default | Range |
+|---|---:|---|
+| `maxImages` | `3` | 1–8 |
+| `maxImageBytes` | `2 MiB` | 1 KiB–32 MiB |
+| `maxTotalImageBytes` | `4 MiB` | >= `maxImageBytes`, up to 64 MiB |
+| `maxInputChars` | **8192** | 1024–16384; page + spec + designTokens + rubric |
+| `maxOutputChars` | **4096** | 1024–8192; full JSON response |
+| `maxTokens` | `2048` | 256–8192 |
+| `timeoutMs` | `180000` | 100–600000 |
+| `maxConcurrentJobs` | `1` | 1–4 |
+| `circuitBreakerThreshold` | `3` | 1–20 |
+| `circuitCooldownMs` | `600000` | 1000–86400000 |
+
+Input limits are written into the tool description and parameter schema. Output character limits are included in the reviewer system prompt and enforced locally. Oversized inputs are rejected as `skipped` before any model request.
+
+## Usage
+
+1. Capture sanitized screenshots into `allowedImageDirs`.
+2. Call `visual_review_submit` with `images`, optional `page`, `spec`, `designTokens`, and `rubric`.
+3. Continue local work; the result is available via the completion notice and `job_output`.
+4. Apply `blocking` findings first, re-capture, and review at most 2 more rounds.
+5. On `skipped` or `busy`, record the reason and continue local implementation/testing.
+
+## Model switching
+
+Change only `provider` and `model` to another DSH route that declares image input (via DSH's built-in DeepSeek adapter or `@deepseek-ai/dsh-llm-pi-ai` for OpenAI, Anthropic, or compatible gateways). The plugin's prompt, schema, limits, timeout, circuit breaker, and fail-open behavior stay unchanged.
+
+## Security and privacy
+
+- Real-path checks reject symlink escapes outside `allowedImageDirs`.
+- Only PNG, JPEG, WebP, and GIF bytes are accepted.
+- Reviewer requests declare no tools and cannot modify the workspace.
+- The plugin does not read environment variables or scan the repository.
+- Screenshots and caller-supplied spec text are sent to the configured provider. Use sample/redacted data; do not send secrets, real user data, raw GPS traces, or complete heart-rate series.
+- Results are written locally under `outputDir`; error text is redacted and length-bounded.
+
+## Development
+
+```bash
+npm test
+npm run pack:check
+```
+
+## License
+
+MIT

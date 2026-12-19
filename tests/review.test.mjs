@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { parseReviewText } from '../src/review-schema.mjs'
+import { runReview } from '../src/review.mjs'
+import { VALID_PNG, textStream, validReview } from './helpers.mjs'
+
+test('review schema accepts fenced JSON and rejects limits/conflicts', () => {
+  const valid = parseReviewText(`\`\`\`json\n${JSON.stringify(validReview())}\n\`\`\``, 16384)
+  assert.equal(valid.ok, true)
+  assert.equal(valid.value.verdict, 'needs_revision')
+
+  const long = parseReviewText(`{"verdict":"pass","summary":"${'x'.repeat(1200)}"}`, 256)
+  assert.equal(long.ok, false)
+  assert.equal(long.reason, 'output_too_long')
+
+  const conflict = parseReviewText(JSON.stringify(validReview({ verdict: 'pass' })), 16384)
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.reason, 'invalid_review_json')
+  assert.match(conflict.message, /blocking/)
+})
+
+test('review call carries provider/model, images, temperature, tools-off and explicit limits', async () => {
+  let captured
+  const saved = []
+  const llm = {
+    async resolveModelInfo(provider, model) {
+      assert.equal(provider, 'deepseek-official')
+      assert.equal(model, 'deepseek-flash')
+      return { provider, id: model, name: model, inputModalities: ['text', 'image'] }
+    },
+    stream(options) {
+      captured = options
+      return textStream(JSON.stringify(validReview()))
+    },
+  }
+  const attachments = {
+    async saveImage(input) {
+      saved.push(input)
+      return { attachmentId: 'sha256:test', mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1 }
+    },
+  }
+  const result = await runReview({
+    llm,
+    attachments,
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    reasoningEffort: 'low',
+    images: [{ bytes: VALID_PNG, mediaType: 'image/png', name: 'page.png' }],
+    userText: 'PAGE: ingest\nSPEC: choose a file',
+    maxInputChars: 2048,
+    maxOutputChars: 4096,
+    maxTokens: 512,
+    signal: new AbortController().signal,
+    sessionId: 'sess-1',
+  })
+  assert.equal(result.status, 'ok')
+  assert.equal(result.review.verdict, 'needs_revision')
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].mediaType, 'image/png')
+  assert.equal(captured.provider, 'deepseek-official')
+  assert.equal(captured.model, 'deepseek-flash')
+  assert.equal(captured.maxTokens, 512)
+  assert.equal(captured.temperature, 0)
+  assert.equal(captured.reasoningEffort, 'low')
+  assert.equal(captured.tools, undefined)
+  assert.match(captured.system, /2048 characters/)
+  assert.match(captured.system, /4096 characters/)
+  assert.equal(captured.messages[0].content[0].type, 'text')
+  assert.equal(captured.messages[0].content[1].type, 'image')
+})
+
+test('non-vision and provider failures downgrade to skipped', async () => {
+  const attachments = { saveImage: async () => ({ attachmentId: 'sha256:x' }) }
+  const base = {
+    attachments,
+    provider: 'p',
+    model: 'm',
+    images: [{ bytes: VALID_PNG, mediaType: 'image/png', name: 'page.png' }],
+    userText: 'SPEC',
+    maxInputChars: 2048,
+    maxOutputChars: 4096,
+    maxTokens: 512,
+    signal: new AbortController().signal,
+  }
+  const nonVision = await runReview({
+    ...base,
+    llm: {
+      resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model, inputModalities: ['text'] }),
+      stream: () => {
+        throw new Error('must not be called')
+      },
+    },
+  })
+  assert.equal(nonVision.status, 'skipped')
+  assert.equal(nonVision.reason, 'model_not_vision')
+
+  const failure = await runReview({
+    ...base,
+    llm: {
+      resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model, inputModalities: ['text', 'image'] }),
+      stream: async function* failing() {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: 'too many requests' } } }
+      },
+    },
+  })
+  assert.equal(failure.status, 'skipped')
+  assert.equal(failure.reason, 'provider_error')
+  assert.match(failure.message, /RATE_LIMIT/)
+
+  const tooLong = await runReview({
+    ...base,
+    maxOutputChars: 100,
+    llm: {
+      resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model, inputModalities: ['text', 'image'] }),
+      stream: () => textStream('x'.repeat(200)),
+    },
+  })
+  assert.equal(tooLong.status, 'skipped')
+  assert.equal(tooLong.reason, 'output_too_long')
+})
