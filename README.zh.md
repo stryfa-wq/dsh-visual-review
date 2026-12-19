@@ -12,11 +12,13 @@
 - 工具 description、参数限制和 reviewer system prompt 都内置完整引导；本地模型即使没有加载 skill 也能按工具说明正确使用。
 - 输入硬限制：图片目录白名单（realpath 防符号链接逃逸）、图片数量/单张/总量、PNG/JPEG/WebP/GIF magic bytes、正文总字符上限 8000。
 - 输出硬限制：固定 JSON schema、字段长度、问题总数、输出字符上限和 `maxTokens`；不合法就降级为 `skipped`。默认 8192 字符 / 8192 token，可配至 16384；DeepSeek 的推理 token 与可见 JSON 共享该 token 预算。
+- 评审范围诚实：verdict 只覆盖本次提交的截图；验收清单要求的页面/状态没截图时不得 `pass`，且不能把单批通过说成全站通过。
+- 通过门槛：`pass` 要求没有 P0/P1/P2、验收项在截图中可见满足、核心区域有真实功能/分析/价值，只允许 P3 打磨。合理简洁可以过；“规划中/待接入/占位/TODO”占据核心区域按 P1 拦截。
 - 需求上下文：必填 `projectSummary`（README/AGENTS 的项目总结）和 `userRequestSummary`（用户本次需求总结）；可选 `acceptance` / `styleSummary`。总正文 ≤8000 字符。
 - 空数据门禁：必须至少 1 张有效截图 + 两项必填总结；否则直接 `skipped/empty_review_input`，不调用云端。
 - 可审计：每次评审把完整 system prompt、本次精简上下文、图片元数据/SHA-256、reviewer 配置和 raw output 写入本地 `audit/<jobId>.json`（权限 0600）；`history.jsonl` 只存紧凑索引。
 - `visual_review_history` 只读最近评审元数据（最多 20 条），不加载完整上下文，也不把 raw output 注入会话。
-- 每次结果附带 `next_actions` 和 `review_round_policy`，明确评审后本地模型先修什么、怎样验证、何时不能再重试；最多再评 2 轮。
+- 每次结果附带 `next_actions` 和 `review_round_policy`，明确评审后本地模型先修什么、怎样验证、何时不能再重试；每页最多再评 2 轮。
 - 云端评审输出 `product_suggestions`（非阻塞、`requires_human_approval=true`），本地模型不能自动实现。
 - 死循环保护：连续无效/空提交触发临时 `loop_guard`，返回 `retryable: false`，不要连续重试。
 - Fail-open：超时、网络错误、模型不支持图片、输出不合法、并发已满、连续失败熔断，都不会阻塞本地流程。
@@ -142,6 +144,9 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
   ],
   "review_round_policy": {
     "max_additional_rounds": 2,
+    "max_additional_rounds_per_page": 2,
+    "scope": "submitted_screenshots_only",
+    "after_pass": "review_remaining_in_scope_pages_with_fresh_screenshots",
     "requires_local_verification_before_next_round": true,
     "fresh_screenshots": true,
     "product_suggestions_require_user_approval": true
@@ -191,19 +196,30 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
   "model": "deepseek-flash",
   "outputPath": "/absolute/path/reports/visual-review/visual-review-xxxxxxxxxxxxxxxx.json",
   "next_actions": [
-    "按 severity 先修 blocking 中的 P0/P1，再处理 P2 的 visual_issues/content_gaps；只做局部修改，不要整页重写。",
-    "把 reviewer 建议当作定位线索，不直接执行 fix 文本；修改后运行相关测试、构建，并重新截取同一页面。",
-    "本地验证通过后可再提交评审，最多再评 2 轮；仍不通过就把剩余问题和证据交给用户决定。",
+    "先修 blocking 中的 P0/P1，再修影响核心任务、内容真实性或验收的 P2；缺少必要功能/基础分析/真实价值属于欠交付，不能当作可选打磨。",
+    "修改后运行相关测试、构建并重新截取同页；验收要求的缺失页面/状态也要在新截图中补齐。",
+    "本地验证通过后可再提交评审，每个页面最多再评 2 轮；仍不通过就把剩余问题和证据交给用户决定。",
     "product_suggestions 只列给用户确认，未获确认前不得自动实现。"
   ],
   "review_round_policy": {
     "max_additional_rounds": 2,
+    "max_additional_rounds_per_page": 2,
+    "scope": "submitted_screenshots_only",
+    "after_pass": "review_remaining_in_scope_pages_with_fresh_screenshots",
     "requires_local_verification_before_next_round": true,
     "fresh_screenshots": true,
     "product_suggestions_require_user_approval": true
   }
 }
 ```
+
+## 评审范围与页面覆盖
+
+- 云端 reviewer 只看本次 `images`。它不能判断没有提供的页面，也不应把一批截图的 `pass` 说成全站通过。
+- 提交前在 `acceptance` 写明范围页面/关键状态与每页必要功能、基础分析、真实价值。清单要求了但截图没有，reviewer 应返回 `needs_revision` 并标记覆盖缺口。
+- 某批 `pass` 后，本地模型先核对用户范围：还有未评审的核心页面或关键状态，就生成新截图并按批继续提交；不要重复提交原图。
+- 只有范围内页面都通过，或未覆盖项已明确记录并获用户确认，才做最终本地验收与交付。
+- 页面可以合理简洁，不能因为组件少就强行要求增加功能；范围内缺少必要功能/分析或只剩规划占位是欠交付，范围外丰富化只放 `product_suggestions`。
 
 ## 审计与历史
 
@@ -218,12 +234,12 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 | 状态 | 含义 | 本地动作 |
 |---|---|---|
 | `running` | 已启动后台任务 | 继续本地工作，不轮询；到检查点再读 `visual_review_result` |
-| `ok` + `pass` | 无 blocking | 完成本地测试、构建和交付，不为同一截图重复提交 |
-| `ok` + `needs_revision`/`fail` | 有可执行问题 | 先修 blocking P0/P1，再修 P2；本地测试并重新截图，最多再评 2 轮 |
+| `ok` + `pass` | 没有 P0/P1/P2，仅 P3 打磨 | 本批截图通过；继续覆盖范围内其余核心页面，全部覆盖后再交付 |
+| `ok` + `needs_revision`/`fail` | 有 P0/P1/P2、规划占位或截图覆盖缺口 | 先修问题并补新截图；本地测试后重评同页，每页最多再评 2 轮 |
 | `skipped` | 输入/能力/网络/输出失败、截断、超时或熔断 | 记录原因和 jobId，继续本地验收；不自动连续重试 |
 | `busy` | 已有评审任务 | 继续本地工作，用 `active_job_id` 读取已有任务 |
 
-`next_actions` 是给本地工作模型的明确后续动作；`review_round_policy` 固定限制最多再评 2 轮，要求每轮先本地验证并重拍同一页面，`product_suggestions` 始终需要用户批准。
+`next_actions` 是给本地工作模型的明确后续动作；`review_round_policy` 固定说明评审只覆盖提交截图、每页最多再评 2 轮、每轮先本地验证并重拍、`pass` 后继续覆盖范围内剩余页面，`product_suggestions` 始终需要用户批准。
 
 ## 本地工作模型 vs 云端评审模型
 

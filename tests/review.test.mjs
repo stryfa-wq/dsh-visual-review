@@ -42,6 +42,26 @@ test('review schema accepts fenced JSON and rejects limits/conflicts', () => {
   assert.equal(conflict.ok, false)
   assert.equal(conflict.reason, 'invalid_review_json')
   assert.match(conflict.message, /blocking/)
+
+  const p2Issue = { ...validReview().blocking[0], severity: 'P2' }
+  const downgraded = parseReviewText(
+    JSON.stringify(validReview({ verdict: 'pass', blocking: [], visual_issues: [p2Issue] })),
+    8192,
+  )
+  assert.equal(downgraded.ok, true)
+  assert.equal(downgraded.value.verdict, 'needs_revision')
+  assert.match(downgraded.value.summary, /插件校正/)
+
+  const p3Pass = parseReviewText(
+    JSON.stringify(validReview({
+      verdict: 'pass',
+      blocking: [],
+      visual_issues: [{ ...p2Issue, severity: 'P3' }],
+    })),
+    8192,
+  )
+  assert.equal(p3Pass.ok, true)
+  assert.equal(p3Pass.value.verdict, 'pass')
 })
 
 test('review call carries provider/model, images, temperature, tools-off and explicit limits', async () => {
@@ -92,6 +112,10 @@ test('review call carries provider/model, images, temperature, tools-off and exp
   assert.match(captured.system, /8192 characters/)
   assert.match(captured.system, /8192 tokens/)
   assert.match(captured.system, /thinking tokens share this budget/)
+  assert.match(captured.system, /ONLY to the supplied screenshots/)
+  assert.match(captured.system, /Intentional simplicity is allowed/)
+  assert.match(captured.system, /规划中/)
+  assert.match(captured.system, /only P3 polish/)
   assert.equal(captured.messages[0].content[0].type, 'text')
   assert.equal(captured.messages[0].content[1].type, 'image')
 })

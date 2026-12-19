@@ -12,12 +12,14 @@ The local model keeps implementation ownership. This plugin sends bounded screen
 - Tool descriptions, parameter bounds, and the reviewer system prompt are self-contained so the local model can use the plugin even without loading a skill.
 - Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap of 8000.
 - Explicit output limits: fixed JSON schema, field lengths, issue count, 8192-character JSON cap, and 8192 `maxTokens` by default (both configurable up to 16384). Provider reasoning tokens share the token budget.
+- Honest review scope: a verdict covers only the submitted screenshots. Missing acceptance-required pages/states cannot pass, and a batch pass never implies whole-product approval.
+- Strict pass bar: no P0/P1/P2 findings, visible satisfaction of every acceptance criterion, and real user-facing function/analysis/value in every primary area; only P3 polish may remain. Intentionally minimal UI can pass; planning-only/placeholder core areas are P1.
 - Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
 - Required context: `projectSummary` (README/AGENTS summary) and `userRequestSummary` (current user request summary), plus optional `acceptance` and `styleSummary`, all within 8000 characters total.
 - Empty-data guard: at least one valid screenshot and both required summaries; otherwise the call returns `skipped/empty_review_input` without contacting the cloud.
 - Auditable: each job writes the exact system prompt, bounded input fields, image metadata/SHA-256, reviewer config, and raw output to local `audit/<jobId>.json` (mode `0600`); `history.jsonl` stores only a compact index.
 - `visual_review_history` returns recent metadata only (default 10, max 20); it loads neither full context nor raw output into the session.
-- Every result includes `next_actions` and `review_round_policy` with concrete local follow-up rules and a maximum of 2 additional review rounds.
+- Every result includes `next_actions` and `review_round_policy` with concrete local follow-up rules, a maximum of 2 additional review rounds per page, and coverage continuation after a batch pass.
 - `product_suggestions` are non-blocking and require `requires_human_approval: true`; the local model must not implement them automatically.
 - Loop guard: repeated invalid/empty submissions return `retryable: false` and temporarily enter `loop_guard` instead of retrying forever.
 - Disabled by default (`enabled: false`), so installing it does not change the active tool catalog until configured.
@@ -96,7 +98,7 @@ No cloud request is made when `images` is empty or when `projectSummary` / `user
 1. Capture sanitized screenshots into `allowedImageDirs`.
 2. Call `visual_review_submit` with `images`, `projectSummary`, `userRequestSummary`, and optional `page`, `acceptance`, `styleSummary`.
 3. Continue local work; read the result with `visual_review_result` (or the native `job_output` tool) after the completion notice.
-4. Follow `next_actions`: fix `blocking` P0/P1 first, then relevant P2 findings, run local tests/build, re-capture the same screen, and review at most 2 more rounds.
+4. Follow `next_actions`: fix P0/P1 first, then any core-affecting P2; missing necessary functionality/analysis/value is under-delivery. Run local tests/build, re-capture the same screen, and review at most 2 more rounds per page.
 5. On `skipped` or `busy`, record the reason and continue local implementation/testing; never loop retries.
 
 Each review job makes exactly one stateless cloud call: fixed system prompt + the bounded context + screenshots. It carries no DSH chat history, no previous review, and no tools. `visual_review_result` only reads the stored result locally and makes no cloud call.
@@ -107,15 +109,23 @@ Each review job makes exactly one stateless cloud call: fixed system prompt + th
 - `outputDir/audit/<jobId>.json` is the complete local audit file (mode `0600`). It stores the exact system prompt, supplied context fields, image paths/sizes/types/SHA-256, caller/reviewer config, and raw output. It stores no API key or image base64.
 - `outputDir/history.jsonl` (mode `0600`) is a compact index. `visual_review_history(limit)` accepts `1..20` (default `10`) and returns only job/time/page/status/verdict/summary/provider/model/output path/audit path.
 - Audit or history write failures log a warning and never replace the main review result.
-- `next_actions` tells the local model what to do after each outcome. `review_round_policy` fixes the limit at 2 additional rounds, requires local verification and fresh screenshots before each round, and requires user approval for `product_suggestions`.
+- `next_actions` tells the local model what to do after each outcome. `review_round_policy` declares screenshot-only scope, 2 additional rounds per page, local verification and fresh screenshots before each round, continuation to remaining in-scope pages after a batch pass, and user approval for `product_suggestions`.
+
+## Review scope and page coverage
+
+- The cloud reviewer sees only `images` in the current submission. It cannot judge unsubmitted pages and must not turn a batch `pass` into whole-product approval.
+- Before submitting, put scope pages/states and each page's necessary function, basic analysis, and real value into `acceptance`. A required page/state missing from screenshots is a coverage gap and cannot pass.
+- After a batch `pass`, the local model checks the user's remaining scope. If core pages/states are still unreviewed, capture fresh screenshots and submit the next batch; do not resubmit the same image.
+- Final delivery only after all in-scope pages pass or uncovered items are explicitly recorded and accepted by the user.
+- Intentionally minimal UI can pass when complete and clear. Missing necessary functionality/analysis/value in scope is under-delivery; optional richness outside scope belongs only in `product_suggestions`.
 
 ## Fail-open states
 
 | Status | Meaning | Local action |
 |---|---|---|
 | `running` | Background job started | Keep working locally without polling; read `visual_review_result` at a checkpoint |
-| `ok` + `pass` | No blocking findings | Finish local tests/build and deliver; do not resubmit the same screenshot |
-| `ok` + `needs_revision`/`fail` | Actionable findings | Fix P0/P1 blocking items, then P2 items; verify locally and re-capture; at most 2 more rounds |
+| `ok` + `pass` | No P0/P1/P2; only P3 polish | This batch passed; continue covering remaining in-scope pages before final delivery |
+| `ok` + `needs_revision`/`fail` | P0/P1/P2, planning placeholder, or screenshot coverage gap | Fix findings and add missing screenshots; verify locally and re-review the same page, at most 2 more rounds per page |
 | `skipped` | Invalid/unsupported input, provider/output error, truncation, timeout, or circuit open | Record reason/job ID and continue local acceptance; do not auto-retry |
 | `busy` | A review is already active | Keep working and read `active_job_id` |
 

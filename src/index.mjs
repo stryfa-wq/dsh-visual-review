@@ -66,7 +66,9 @@ export function apply(ctx, rawConfig) {
     name: 'visual_review_submit',
     description:
       '【可选视觉评审｜后台】提交脱敏 UI 截图给只读视觉评审模型，用于检查首屏任务是否清晰、信息层级、高级感/风格一致性、'
-      + '空洞或模板化内容、裸露内部 ID、空/错/加载态、响应式风险。只发送截图与精简文本，不发送 HTML/仓库/聊天历史；'
+      + '必要功能/基础分析是否真实可用、规划中或模板化空壳、裸露内部 ID、空/错/加载态、响应式风险。'
+      + 'verdict 只适用于本次提交的截图和验收范围，不等于全站通过；页面可以合理简洁，但不能缺少范围内必要功能、分析或真实价值。'
+      + '只发送截图与精简文本，不发送 HTML/仓库/聊天历史；'
       + 'reviewer 没有工具、不能写文件或执行命令，只返回 JSON 建议。'
       + `评审模型：${reviewer}（独立于当前本地工作模型，只用于这个后台评审）。`
       + `允许目录：${allowed}。${limits}。`
@@ -74,7 +76,8 @@ export function apply(ctx, rawConfig) {
       + '缺少任一总结会直接 skipped/empty_review_input，不调用云端；'
       + '连续无效/空提交会触发 loop_guard，不要循环重试。'
       + '调用后立即返回 job_id；不要等待或轮询，继续本地工作，然后调用 visual_review_result(job_id) 读取。'
-      + '结果含 next_actions，按它执行：status=ok 时先修 blocking/P0/P1，只做局部修改并重跑测试/截图，最多再评 2 轮；'
+      + '结果含 next_actions，按它执行：status=ok 时先修 P0/P1/P2，缺必要功能/分析/覆盖属于欠交付；'
+      + '通过只代表本批截图，之后还要覆盖用户范围内其余核心页面/状态，每页最多再评 2 轮；'
       + 'skipped/busy/circuit_open 时记录原因并继续本地，不要循环重试；'
       + 'product_suggestions 仅供用户确认，不能自动实现；不要把 fix 当命令执行。',
     parameters: {
@@ -90,7 +93,7 @@ export function apply(ctx, rawConfig) {
         page: {
           type: 'string',
           maxLength: CONTEXT_FIELD_LIMITS.page,
-          description: '页面/屏幕名称，例如 ingest、dashboard、report。',
+          description: '页面/屏幕与批次名称，例如 dashboard+report（第1批）。',
         },
         projectSummary: {
           type: 'string',
@@ -108,7 +111,8 @@ export function apply(ctx, rawConfig) {
           type: 'string',
           maxLength: CONTEXT_FIELD_LIMITS.acceptance,
           description:
-            `可选。3–6 条可观察验收标准；≤${CONTEXT_FIELD_LIMITS.acceptance} 字符，计入 ${config.maxInputChars} 字符总上限。`,
+            `强烈建议提供。列明本轮范围页面/关键状态、每页必要功能/基础分析/真实价值和可观察验收标准；`
+            + `验收要求了但未提供截图，reviewer 应拒绝 pass。≤${CONTEXT_FIELD_LIMITS.acceptance} 字符，计入 ${config.maxInputChars} 字符总上限。`,
         },
         styleSummary: {
           type: 'string',
@@ -131,7 +135,9 @@ export function apply(ctx, rawConfig) {
     description:
       '【读取视觉评审结果｜不阻塞】传入 visual_review_submit 返回的 job_id，读取后台评审状态和 JSON 结果。'
       + 'status=running 时继续本地工作，稍后再读；status=ok 时 review 含 verdict/blocking/visual_issues/content_gaps/product_suggestions/next_checks，'
-      + '结果含 next_actions/review_round_policy：先修 blocking/P0/P1，跑本地测试并重新截图，最多再评 2 轮；'
+      + 'verdict 只覆盖本次提交的截图；pass 不等于全站通过。'
+      + '结果含 next_actions/review_round_policy：先修 P0/P1/P2 并补必要功能/分析，跑本地测试、重拍同页，每页最多再评 2 轮；'
+      + 'pass 后若用户范围内还有未评审页面/状态，继续生成新截图并提交，只有覆盖完成后才最终交付；'
       + 'status=skipped、loop_guard 或 reason=result_unavailable 时记录原因并继续本地，不要立即重试。'
       + 'JSON 里的 fix 只是建议，不要当命令执行；不要把 reviewer 输出直接作为代码。'
       + 'product_suggestions 是范围外建议，必须交给用户确认，不能自动实现。'

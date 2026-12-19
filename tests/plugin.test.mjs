@@ -64,6 +64,8 @@ test('disabled plugin registers nothing; enabled tool exposes explicit input/out
     assert.ok(harness.tools.get('visual_review_history'))
     assert.match(harness.tools.get('visual_review_history').description, /不加载完整/)
     assert.match(tool.description, /含模型推理 token/)
+    assert.match(tool.description, /不等于全站通过/)
+    assert.match(tool.description, /合理简洁/)
     assert.match(tool.description, /3000 字符/)
     assert.match(tool.description, /2000 字符/)
     assert.match(tool.description, /deepseek-official\/deepseek-flash/)
@@ -92,6 +94,8 @@ test('submit returns immediately and background job produces validated JSON + ou
     assert.equal(submitted.reviewer_provider, 'deepseek-official')
     assert.equal(submitted.reviewer_model, 'deepseek-flash')
     assert.equal(submitted.review_round_policy.max_additional_rounds, 2)
+    assert.equal(submitted.review_round_policy.max_additional_rounds_per_page, 2)
+    assert.equal(submitted.review_round_policy.scope, 'submitted_screenshots_only')
     assert.match(submitted.next_actions[0], /继续本地/)
     const job = harness.jobs.get(submitted.job_id)
     assert.ok(job)
@@ -148,6 +152,8 @@ test('submit returns immediately and background job produces validated JSON + ou
       review: { verdict: 'pass', blocking: [], product_suggestions: [] },
     })
     assert.match(passActions[0], /不要为同一截图重复提交/)
+    assert.match(passActions[1], /未评审的核心页面/)
+    assert.match(passActions[2], /才做最终本地验收/)
     const suggestionActions = buildNextActions({
       status: 'ok',
       review: {

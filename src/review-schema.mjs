@@ -116,9 +116,9 @@ export function parseReviewText(rawText, maxOutputChars = 8192) {
     for (const key of Object.keys(parsed)) {
       if (!TOP_KEYS.has(key)) throw new Error(`未知顶层字段 ${key}`)
     }
-    const verdict = requireText(parsed.verdict, 'verdict', 32)
+    let verdict = requireText(parsed.verdict, 'verdict', 32)
     if (!VERDICTS.has(verdict)) throw new Error('verdict 必须是 pass/needs_revision/fail')
-    const summary = requireText(parsed.summary, 'summary', 800)
+    let summary = requireText(parsed.summary, 'summary', 800)
     const blocking = validateIssueArray(parsed.blocking, 'blocking')
     const visualIssues = validateIssueArray(parsed.visual_issues, 'visual_issues')
     const contentGaps = validateIssueArray(parsed.content_gaps, 'content_gaps')
@@ -128,6 +128,13 @@ export function parseReviewText(rawText, maxOutputChars = 8192) {
     }
     if (blocking.length > 0 && verdict === 'pass') {
       throw new Error('存在 blocking 问题时 verdict 不能为 pass')
+    }
+    const hasRevisionIssue = [...blocking, ...visualIssues, ...contentGaps]
+      .some(issue => issue.severity !== 'P3')
+    if (verdict === 'pass' && hasRevisionIssue) {
+      // Never let a model-level pass bypass the strict no-P0/P1/P2 contract.
+      verdict = 'needs_revision'
+      summary = `插件校正：仍有 P0/P1/P2，不能 pass。${summary}`.slice(0, 800)
     }
     return {
       ok: true,

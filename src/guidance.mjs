@@ -40,16 +40,18 @@ export function buildNextActions(result) {
     const suggestions = result?.review?.product_suggestions?.length ?? 0
     if (verdict === 'pass' && blocking === 0) {
       return [
-        '按评审结论完成本地测试、构建与交付；不要为同一截图重复提交评审。',
+        '本次 pass 只适用于已提交的截图与验收范围；不要为同一截图重复提交评审。',
+        '检查用户范围内是否还有未评审的核心页面或关键状态；有则生成新截图并按批继续提交，不要要求 reviewer 判断未提供的页面。',
+        '只有范围内核心页面均已通过评审，或未覆盖项已明确记录并获用户确认，才做最终本地验收与交付。',
         suggestions > 0
           ? '把 product_suggestions 列给用户确认；未获确认前不得实现。'
-          : '整理评审摘要和本地验收证据后交付。',
+          : '整理已评审范围、未覆盖范围和本地验收证据后交付。',
       ]
     }
     return [
-      '按 severity 先修 blocking 中的 P0/P1，再处理 P2 的 visual_issues/content_gaps；只做局部修改，不要整页重写。',
-      '把 reviewer 建议当作定位线索，不直接执行 fix 文本；修改后运行相关测试、构建，并重新截取同一页面。',
-      '本地验证通过后可再提交评审，最多再评 2 轮；仍不通过就把剩余问题和证据交给用户决定。',
+      '先修 blocking 中的 P0/P1，再修影响核心任务、内容真实性或验收的 P2；缺少必要功能/基础分析/真实价值属于欠交付，不能当作可选打磨。',
+      '把 reviewer 建议当作定位线索，不直接执行 fix 文本；修改后运行相关测试、构建，并重新截取同页；验收要求的缺失页面/状态也要在新截图中补齐。',
+      '本地验证通过后可再提交评审，每个页面最多再评 2 轮；仍不通过就把剩余问题和证据交给用户决定。',
       suggestions > 0
         ? 'product_suggestions 只列给用户确认，未获确认前不得自动实现。'
         : '不要把评审建议当作已通过，必须完成本地验收。',
@@ -65,6 +67,9 @@ export function withGuidance(record) {
     next_actions: buildNextActions(record),
     review_round_policy: {
       max_additional_rounds: MAX_REVIEW_ROUNDS,
+      max_additional_rounds_per_page: MAX_REVIEW_ROUNDS,
+      scope: 'submitted_screenshots_only',
+      after_pass: 'review_remaining_in_scope_pages_with_fresh_screenshots',
       requires_local_verification_before_next_round: true,
       fresh_screenshots: true,
       product_suggestions_require_user_approval: true,
