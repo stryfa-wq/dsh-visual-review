@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import path from 'node:path'
 import test from 'node:test'
 
+import { buildNextActions } from '../src/guidance.mjs'
 import { createHarness, deferredStream, makeFixture, validReview } from './helpers.mjs'
 
 function execFor(fixture) {
@@ -54,6 +56,9 @@ test('disabled plugin registers nothing; enabled tool exposes explicit input/out
     const tool = harness.tools.get('visual_review_submit')
     assert.ok(tool)
     assert.ok(harness.tools.get('visual_review_result'))
+    assert.ok(harness.tools.get('visual_review_history'))
+    assert.match(harness.tools.get('visual_review_history').description, /不加载完整/)
+    assert.match(tool.description, /含模型推理 token/)
     assert.match(tool.description, /3000 字符/)
     assert.match(tool.description, /2000 字符/)
     assert.match(tool.description, /deepseek-official\/deepseek-flash/)
@@ -81,6 +86,8 @@ test('submit returns immediately and background job produces validated JSON + ou
     assert.ok(submitted.job_id.startsWith('visual-review-'))
     assert.equal(submitted.reviewer_provider, 'deepseek-official')
     assert.equal(submitted.reviewer_model, 'deepseek-flash')
+    assert.equal(submitted.review_round_policy.max_additional_rounds, 2)
+    assert.match(submitted.next_actions[0], /继续本地/)
     const job = harness.jobs.get(submitted.job_id)
     assert.ok(job)
     const outcome = await job.settledPromise
@@ -88,6 +95,12 @@ test('submit returns immediately and background job produces validated JSON + ou
     const record = JSON.parse(outcome.result)
     assert.equal(record.status, 'ok')
     assert.equal(record.review.verdict, validReview().verdict)
+    assert.match(record.next_actions[0], /blocking/)
+    assert.equal(record.review_round_policy.fresh_screenshots, true)
+    assert.equal(record.raw_text, undefined)
+    assert.equal(record.projectSummary, undefined)
+    assert.equal(record.userRequestSummary, undefined)
+    assert.equal(record.systemPrompt, undefined)
     const final = await harness.tools.get('visual_review_result').execute(
       { job_id: submitted.job_id },
       execFor(fixture),
@@ -99,7 +112,64 @@ test('submit returns immediately and background job produces validated JSON + ou
     assert.equal(harness.calls.llm[0].provider, 'deepseek-official')
     assert.equal(harness.calls.llm[0].model, 'deepseek-flash')
     assert.equal(harness.calls.llm[0].tools, undefined)
-    assert.equal(JSON.parse(await fs.readFile(record.outputPath, 'utf8')).jobId, submitted.job_id)
+    const persisted = JSON.parse(await fs.readFile(record.outputPath, 'utf8'))
+    assert.equal(persisted.jobId, submitted.job_id)
+    assert.equal(persisted.raw_text, undefined)
+    assert.equal(persisted.projectSummary, undefined)
+
+    const history = await harness.tools.get('visual_review_history').execute({ limit: 10 })
+    assert.equal(history.status, 'ok')
+    assert.equal(history.count, 1)
+    assert.equal(history.items[0].jobId, submitted.job_id)
+    assert.equal(history.items[0].status, 'ok')
+    assert.equal(history.items[0].verdict, validReview().verdict)
+    assert.match(history.items[0].auditPath, /history|audit/)
+    assert.doesNotMatch(JSON.stringify(history), /raw_text|PRODUCT SUMMARY|RideWellYa 是面向个人骑友/)
+
+    const audit = JSON.parse(await fs.readFile(history.items[0].auditPath, 'utf8'))
+    assert.equal(audit.jobId, submitted.job_id)
+    assert.match(audit.request.systemPrompt, /Runtime limits enforced by the harness/)
+    assert.equal(audit.request.fields.projectSummary, validArgs(fixture).projectSummary)
+    assert.equal(audit.request.fields.userRequestSummary, validArgs(fixture).userRequestSummary)
+    assert.match(audit.images[0].sha256, /^[a-f0-9]{64}$/)
+    assert.equal(audit.reviewer.maxTokens, 512)
+    assert.equal(audit.output.rawOutput, JSON.stringify(validReview()))
+    assert.equal(audit.output.publicResult.raw_text, undefined)
+    assert.equal((await fs.stat(history.items[0].auditPath)).mode & 0o777, 0o600)
+    assert.equal((await fs.stat(path.join(fixture.outputDir, 'history.jsonl'))).mode & 0o777, 0o600)
+
+    const passActions = buildNextActions({
+      status: 'ok',
+      review: { verdict: 'pass', blocking: [], product_suggestions: [] },
+    })
+    assert.match(passActions[0], /不要为同一截图重复提交/)
+    const suggestionActions = buildNextActions({
+      status: 'ok',
+      review: {
+        verdict: 'needs_revision',
+        blocking: [{ severity: 'P1' }],
+        product_suggestions: [{ requires_human_approval: true }],
+      },
+    })
+    assert.ok(suggestionActions.some(line => /不得自动实现/.test(line)))
+    assert.match(buildNextActions({ status: 'skipped', reason: 'truncated' }).join(' '), /不要自动连续重试/)
+
+    const badOut = path.join(fixture.root, 'bad-out')
+    await fs.mkdir(badOut, { recursive: true })
+    await fs.writeFile(path.join(badOut, 'audit'), 'not-a-directory')
+    await fs.mkdir(path.join(badOut, 'history.jsonl'))
+    const failOpen = createHarness(enabledConfig(fixture, { outputDir: badOut }))
+    const failOpenSubmit = await failOpen.tools.get('visual_review_submit').execute(
+      validArgs(fixture),
+      execFor(fixture),
+    )
+    const failOpenOutcome = await failOpen.jobs.get(failOpenSubmit.job_id).settledPromise
+    const failOpenRecord = JSON.parse(failOpenOutcome.result)
+    assert.equal(failOpenRecord.status, 'ok')
+    assert.ok(failOpenRecord.outputPath)
+    assert.ok(failOpen.warnings.some(line => /could not persist audit/.test(line)))
+    assert.ok(failOpen.warnings.some(line => /could not persist history/.test(line)))
+    failOpen.dispose()
     harness.dispose()
   } finally {
     await fixture.cleanup()
@@ -125,6 +195,7 @@ test('over-limit input is skipped before job creation; concurrent submit returns
     assert.equal(tooLarge.status, 'skipped')
     assert.equal(tooLarge.reason, 'input_too_large')
     assert.equal(tooLarge.retryable, false)
+    assert.ok(tooLarge.next_actions.length > 0)
     assert.equal(harness.jobs.size, 0)
     const empty = await tool.execute(
       validArgs(fixture, { projectSummary: '', userRequestSummary: '' }),
@@ -139,11 +210,13 @@ test('over-limit input is skipped before job creation; concurrent submit returns
     const second = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(second.status, 'busy')
     assert.equal(second.active_job_id, first.job_id)
+    assert.ok(second.next_actions.length > 0)
     const running = await harness.tools.get('visual_review_result').execute(
       { job_id: first.job_id },
       execFor(fixture),
     )
     assert.equal(running.status, 'running')
+    assert.ok(running.next_actions.length > 0)
     deferred.release()
     await harness.jobs.get(first.job_id).settledPromise
     harness.dispose()
@@ -176,6 +249,7 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
     )
     assert.equal(timedOut.status, 'skipped')
     assert.equal(timedOut.reason, 'timeout')
+    assert.ok(timedOut.next_actions.length > 0)
     const blocked = await tool.execute(validArgs(fixture), execFor(fixture))
     assert.equal(blocked.status, 'skipped')
     assert.equal(blocked.reason, 'circuit_open')

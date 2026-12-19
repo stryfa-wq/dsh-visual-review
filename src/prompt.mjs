@@ -89,15 +89,19 @@ Limits:
 - <=4 product_suggestions; each string <=300 characters.
 - summary <=800 characters; each Issue string <=400 characters.
 - <=8 next_checks and <=8 privacy_flags, each <=240 characters.
+- Prefer fewer high-signal items when detail would consume the available budget.
 - Return valid JSON only; if constrained, reduce item count instead of truncating JSON.`
 
-export function buildReviewSystemPrompt({ maxInputChars, maxOutputChars }) {
+export function buildReviewSystemPrompt({ maxInputChars, maxOutputChars, maxTokens }) {
   return `${REVIEW_SYSTEM_PROMPT}
 
 Runtime limits enforced by the harness:
 - Caller-supplied text (projectSummary + userRequestSummary + acceptance + styleSummary + page)
   is capped at ${maxInputChars} characters. Over-limit requests are rejected before reaching you.
-- Your complete JSON response is capped at ${maxOutputChars} characters. Keep it compact and valid.
+- Your complete JSON response is capped at ${maxOutputChars} characters.
+- The output token budget is ${maxTokens} tokens. Provider-side thinking tokens share this budget with
+  the visible JSON, so keep internal reasoning brief and complete the JSON object instead of exceeding the budget.
+- Always produce the complete JSON object; reduce issue/suggestion counts before omitting closing syntax.
 - Screenshot count and image bytes are bounded separately. If an image is too small/unclear to judge,
   state that limitation in evidence or next_checks instead of guessing.`
 }

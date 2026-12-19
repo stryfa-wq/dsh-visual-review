@@ -74,5 +74,17 @@ export function buildReviewInput(rawArgs, images, config) {
     'SCREENSHOTS (in display order):',
     imageLines,
   ].join('\n')
-  return { ok: true, page: page.value || 'page', text: userText }
+  return {
+    ok: true,
+    page: page.value || 'page',
+    text: userText,
+    inputChars: total,
+    fields: {
+      page: page.value,
+      projectSummary: projectSummary.value,
+      userRequestSummary: userRequestSummary.value,
+      acceptance: acceptance.value,
+      styleSummary: styleSummary.value,
+    },
+  }
 }

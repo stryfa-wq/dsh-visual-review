@@ -1,8 +1,10 @@
+import { callerDescriptor, queryHistory } from './audit.mjs'
+import { finalizeJobResult } from './finalize.mjs'
 import { buildReviewInput } from './input.mjs'
 import { loadImages } from './media.mjs'
 import { skip } from './outcomes.mjs'
+import { buildReviewSystemPrompt } from './prompt.mjs'
 import { createResultLookup } from './result-lookup.mjs'
-import { persistResult } from './results.mjs'
 import { redactError, runReview } from './review.mjs'
 
 export function createReviewRuntime({ ctx, config }) {
@@ -17,6 +19,11 @@ export function createReviewRuntime({ ctx, config }) {
   const warn = (text, error) => {
     ctx.logger?.warn?.(`visual-review: ${text}: ${redactError(error instanceof Error ? error.message : error)}`)
   }
+  const systemPrompt = buildReviewSystemPrompt({
+    maxInputChars: config.maxInputChars,
+    maxOutputChars: config.maxOutputChars,
+    maxTokens: config.maxTokens,
+  })
 
   function circuitBlocked(now = Date.now()) {
     if (circuitOpenUntil === 0) return null
@@ -115,6 +122,8 @@ export function createReviewRuntime({ ctx, config }) {
         run(job) {
           const controller = new AbortController()
           const startedAt = new Date().toISOString()
+          const startedMs = Date.now()
+          const caller = callerDescriptor(exec)
           let killed = false
           let killReason = ''
           let timedOut = false
@@ -160,21 +169,20 @@ export function createReviewRuntime({ ctx, config }) {
             if (killed) return { status: 'killed', detail: killReason }
             try {
               recordOutcome(result)
-              const record = {
+              const { record, serialized } = await finalizeJobResult({
                 jobId: job.id,
-                page: input.page,
-                createdAt: startedAt,
-                finishedAt: new Date().toISOString(),
-                ...result,
-              }
-              try {
-                record.outputPath = await persistResult(config, record)
-              } catch (error) {
-                warn('could not persist result', error)
-              }
+                startedAt,
+                startedMs,
+                caller,
+                config,
+                systemPrompt,
+                input,
+                images: loaded.images,
+                result,
+                warn,
+              })
               results.set(job.id, record)
               while (results.size > 20) results.delete(results.keys().next().value)
-              const serialized = JSON.stringify(record, null, 2)
               job.append(serialized, { channel: 'stdout' })
               return {
                 status: 'completed',
@@ -209,6 +217,10 @@ export function createReviewRuntime({ ctx, config }) {
     }
   }
 
+  async function history(args) {
+    return queryHistory(config, args)
+  }
+
   function dispose() {
     for (const job of active.values()) job.cancel('plugin_unloaded')
   }
@@ -226,6 +238,7 @@ export function createReviewRuntime({ ctx, config }) {
   return {
     submit,
     result: createResultLookup({ ctx, config, active, results, warn }),
+    history,
     dispose,
     stats,
   }

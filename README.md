@@ -11,10 +11,13 @@ The local model keeps implementation ownership. This plugin sends bounded screen
 - Runs through DSH background jobs. `visual_review_submit` returns immediately; read findings later with `visual_review_result` (or native `job_output`).
 - Tool descriptions, parameter bounds, and the reviewer system prompt are self-contained so the local model can use the plugin even without loading a skill.
 - Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap of 8000.
-- Explicit output limits: fixed JSON schema, field lengths, issue count, output character cap, and `maxTokens`.
+- Explicit output limits: fixed JSON schema, field lengths, issue count, 8192-character JSON cap, and 8192 `maxTokens` by default (both configurable up to 16384). Provider reasoning tokens share the token budget.
 - Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
 - Required context: `projectSummary` (README/AGENTS summary) and `userRequestSummary` (current user request summary), plus optional `acceptance` and `styleSummary`, all within 8000 characters total.
 - Empty-data guard: at least one valid screenshot and both required summaries; otherwise the call returns `skipped/empty_review_input` without contacting the cloud.
+- Auditable: each job writes the exact system prompt, bounded input fields, image metadata/SHA-256, reviewer config, and raw output to local `audit/<jobId>.json` (mode `0600`); `history.jsonl` stores only a compact index.
+- `visual_review_history` returns recent metadata only (default 10, max 20); it loads neither full context nor raw output into the session.
+- Every result includes `next_actions` and `review_round_policy` with concrete local follow-up rules and a maximum of 2 additional review rounds.
 - `product_suggestions` are non-blocking and require `requires_human_approval: true`; the local model must not implement them automatically.
 - Loop guard: repeated invalid/empty submissions return `retryable: false` and temporarily enter `loop_guard` instead of retrying forever.
 - Disabled by default (`enabled: false`), so installing it does not change the active tool catalog until configured.
@@ -57,8 +60,8 @@ Override the `visual-review` row in your profile overlay or `cordis.patch.yml`:
     maxImageBytes: 2097152
     maxTotalImageBytes: 4194304
     maxInputChars: 8000
-    maxOutputChars: 4096
-    maxTokens: 2048
+    maxOutputChars: 8192
+    maxTokens: 8192
     timeoutMs: 180000
     maxConcurrentJobs: 1
     circuitBreakerThreshold: 3
@@ -75,14 +78,14 @@ Keep `allowedImageDirs` narrow (for example, `reports/screenshots`). An empty li
 | `maxImageBytes` | `2 MiB` | 1 KiB–32 MiB |
 | `maxTotalImageBytes` | `4 MiB` | >= `maxImageBytes`, up to 64 MiB |
 | `maxInputChars` | **8000** | 1024–8000; page + projectSummary + userRequestSummary + acceptance + styleSummary |
-| `maxOutputChars` | **4096** | 1024–8192; full JSON response |
-| `maxTokens` | `2048` | 256–8192 |
+| `maxOutputChars` | **8192** | 1024–16384; full JSON response |
+| `maxTokens` | **8192** | 256–16384; output token budget, including provider reasoning tokens |
 | `timeoutMs` | `180000` | 100–600000 |
 | `maxConcurrentJobs` | `1` | 1–4 |
 | `circuitBreakerThreshold` | `3` | 1–20 |
 | `circuitCooldownMs` | `600000` | 1000–86400000 |
 
-Input limits are written into the tool description and parameter schema. Output character limits are included in the reviewer system prompt and enforced locally. Oversized inputs are rejected as `skipped` before any model request.
+Input limits are written into the tool description and parameter schema. Output character and token limits are included in the reviewer system prompt and enforced locally. DeepSeek still reasons at `reasoningEffort: low`, and reasoning tokens count against `max_tokens`; the previous 2048-token cap could therefore expire before the visible JSON completed. The default is now 8192 and may be raised to 16384 if a future model still truncates. Oversized inputs are rejected as `skipped` before any model request.
 
 Field budget (8000 total): `projectSummary <=2400`, `userRequestSummary <=2400`, `acceptance <=1400`, `styleSummary <=1600`, `page <=200`.
 
@@ -93,10 +96,28 @@ No cloud request is made when `images` is empty or when `projectSummary` / `user
 1. Capture sanitized screenshots into `allowedImageDirs`.
 2. Call `visual_review_submit` with `images`, `projectSummary`, `userRequestSummary`, and optional `page`, `acceptance`, `styleSummary`.
 3. Continue local work; read the result with `visual_review_result` (or the native `job_output` tool) after the completion notice.
-4. Apply `blocking` findings first, re-capture, and review at most 2 more rounds.
-5. On `skipped` or `busy`, record the reason and continue local implementation/testing.
+4. Follow `next_actions`: fix `blocking` P0/P1 first, then relevant P2 findings, run local tests/build, re-capture the same screen, and review at most 2 more rounds.
+5. On `skipped` or `busy`, record the reason and continue local implementation/testing; never loop retries.
 
 Each review job makes exactly one stateless cloud call: fixed system prompt + the bounded context + screenshots. It carries no DSH chat history, no previous review, and no tools. `visual_review_result` only reads the stored result locally and makes no cloud call.
+
+## Audit, history, and local follow-up
+
+- `outputDir/<jobId>.json` is the public result: review findings, `next_actions`, and metadata only. It excludes full input fields, system prompt, and raw output.
+- `outputDir/audit/<jobId>.json` is the complete local audit file (mode `0600`). It stores the exact system prompt, supplied context fields, image paths/sizes/types/SHA-256, caller/reviewer config, and raw output. It stores no API key or image base64.
+- `outputDir/history.jsonl` (mode `0600`) is a compact index. `visual_review_history(limit)` accepts `1..20` (default `10`) and returns only job/time/page/status/verdict/summary/provider/model/output path/audit path.
+- Audit or history write failures log a warning and never replace the main review result.
+- `next_actions` tells the local model what to do after each outcome. `review_round_policy` fixes the limit at 2 additional rounds, requires local verification and fresh screenshots before each round, and requires user approval for `product_suggestions`.
+
+## Fail-open states
+
+| Status | Meaning | Local action |
+|---|---|---|
+| `running` | Background job started | Keep working locally without polling; read `visual_review_result` at a checkpoint |
+| `ok` + `pass` | No blocking findings | Finish local tests/build and deliver; do not resubmit the same screenshot |
+| `ok` + `needs_revision`/`fail` | Actionable findings | Fix P0/P1 blocking items, then P2 items; verify locally and re-capture; at most 2 more rounds |
+| `skipped` | Invalid/unsupported input, provider/output error, truncation, timeout, or circuit open | Record reason/job ID and continue local acceptance; do not auto-retry |
+| `busy` | A review is already active | Keep working and read `active_job_id` |
 
 ## Work model vs reviewer model
 

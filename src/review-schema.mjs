@@ -92,7 +92,7 @@ function validateSuggestionArray(value, name) {
   return value.map((item, index) => validateSuggestion(item, `${name}[${index}]`))
 }
 
-export function parseReviewText(rawText, maxOutputChars = 4096) {
+export function parseReviewText(rawText, maxOutputChars = 8192) {
   if (typeof rawText !== 'string' || rawText.trim() === '') {
     return fail('invalid_review_json', '评审模型没有返回文本')
   }

@@ -13,7 +13,7 @@ export function redactError(message) {
     .slice(0, 400)
 }
 
-async function collectText(stream, maxOutputChars) {
+async function collectText(stream, maxOutputChars, maxTokens) {
   let text = ''
   let finish = null
   let usage = null
@@ -22,7 +22,9 @@ async function collectText(stream, maxOutputChars) {
     if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
       text += chunk.text
       if (text.length > maxOutputChars) {
-        return skipped('output_too_long', `评审输出超过 ${maxOutputChars} 字符上限`)
+        return skipped('output_too_long', `评审输出超过 ${maxOutputChars} 字符上限`, {
+          raw_text: text.slice(0, maxOutputChars),
+        })
       }
     } else if (chunk.type === 'usage') {
       usage = chunk.usage ?? null
@@ -31,16 +33,24 @@ async function collectText(stream, maxOutputChars) {
       break
     }
   }
-  if (finish === null) return skipped('provider_error', '评审模型流没有终止状态')
-  if (finish.kind === 'max-tokens') return skipped('truncated', '评审模型输出达到 max_tokens 被截断')
+  if (finish === null) return skipped('provider_error', '评审模型流没有终止状态', { raw_text: text })
+  if (finish.kind === 'max-tokens') {
+    const message = text.trim() === ''
+      ? `评审模型在生成可见 JSON 前耗尽 max_tokens（${maxTokens}，含推理 token）`
+      : `评审模型输出达到 max_tokens（${maxTokens}，含推理 token）被截断`
+    return skipped('truncated', message, { raw_text: text, usage })
+  }
   if (finish.kind === 'error' || finish.kind === 'aborted') {
     const failure = finish.failure ?? {}
     return skipped(
       finish.kind === 'aborted' ? 'aborted' : 'provider_error',
       redactError(`${failure.code ?? 'LLM_ERROR'}: ${failure.message ?? finish.kind}`),
+      { raw_text: text },
     )
   }
-  if (finish.kind !== 'stop') return skipped('invalid_output', `不支持的终止原因：${finish.kind}`)
+  if (finish.kind !== 'stop') {
+    return skipped('invalid_output', `不支持的终止原因：${finish.kind}`, { raw_text: text })
+  }
   return { status: 'text', text, usage }
 }
 
@@ -84,10 +94,11 @@ export async function runReview({
       imageBlocks.push({ type: 'image', attachment: ref })
     }
     const content = [{ type: 'text', text: userText }, ...imageBlocks]
+    const systemPrompt = buildReviewSystemPrompt({ maxInputChars, maxOutputChars, maxTokens })
     const options = {
       provider,
       model,
-      system: buildReviewSystemPrompt({ maxInputChars, maxOutputChars }),
+      system: systemPrompt,
       messages: [{ role: 'user', content }],
       temperature: 0,
       maxTokens,
@@ -96,16 +107,19 @@ export async function runReview({
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(sessionId ? { sessionId } : {}),
     }
-    const collected = await collectText(llm.stream(options), maxOutputChars)
+    const collected = await collectText(llm.stream(options), maxOutputChars, maxTokens)
     if (collected.status !== 'text') return collected
     const parsed = parseReviewText(collected.text, maxOutputChars)
-    if (!parsed.ok) return skipped(parsed.reason, parsed.message)
+    if (!parsed.ok) {
+      return skipped(parsed.reason, parsed.message, { raw_text: collected.text })
+    }
     return {
       status: 'ok',
       review: parsed.value,
       usage: collected.usage,
       provider,
       model,
+      raw_text: collected.text,
     }
   } catch (error) {
     if (signal?.aborted) {

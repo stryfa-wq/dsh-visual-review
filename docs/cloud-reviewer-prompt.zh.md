@@ -106,7 +106,9 @@
 - `product_suggestions` 最多 4 项；每条字符串 `<=300` 字符。
 - `summary <=800` 字符；每条 Issue 字符串 `<=400` 字符。
 - `next_checks` 和 `privacy_flags` 各最多 8 项，每项 `<=240` 字符。
-- 只返回合法 JSON；空间不足时减少条目，不要截断 JSON。
+- 优先输出少量高信号项；不要为了凑满数量耗尽预算。
+- 只返回合法 JSON；空间不足时减少条目，不要截断或省略 JSON 的闭合语法。
+- 模型内部推理 token 与可见 JSON 共享 `max_tokens`；保持推理简短，确保完整生成 JSON。
 
 ## 运行时追加限制（默认）
 
@@ -114,7 +116,9 @@
 Harness 强制的运行时限制：
 - 调用方文本（projectSummary + userRequestSummary + acceptance + styleSummary + page）合计最多 8000 字符；
   超限在到达你之前已被拒绝。
-- 完整 JSON 响应最多 4096 字符，保持紧凑且合法。
+- 完整 JSON 响应最多 8192 字符（可配置至 16384）。
+- 输出 token 预算默认 8192（可配置至 16384）；provider 的推理 token 与可见 JSON 共享该预算。
+  保持内部推理简短，先保证完整 JSON，条目太多时减少数量。
 - 截图数量和字节另有限制；如果图片太小或模糊无法判断，请在 evidence/next_checks 说明，不要猜测。
 ```
 

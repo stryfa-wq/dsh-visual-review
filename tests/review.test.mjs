@@ -73,8 +73,8 @@ test('review call carries provider/model, images, temperature, tools-off and exp
     images: [{ bytes: VALID_PNG, mediaType: 'image/png', name: 'page.png' }],
     userText: 'PAGE: ingest\nPRODUCT SUMMARY: RideWellYa\nUSER REQUEST SUMMARY: choose a file',
     maxInputChars: 8000,
-    maxOutputChars: 4096,
-    maxTokens: 512,
+    maxOutputChars: 8192,
+    maxTokens: 8192,
     signal: new AbortController().signal,
     sessionId: 'sess-1',
   })
@@ -84,12 +84,14 @@ test('review call carries provider/model, images, temperature, tools-off and exp
   assert.equal(saved[0].mediaType, 'image/png')
   assert.equal(captured.provider, 'deepseek-official')
   assert.equal(captured.model, 'deepseek-flash')
-  assert.equal(captured.maxTokens, 512)
+  assert.equal(captured.maxTokens, 8192)
   assert.equal(captured.temperature, 0)
   assert.equal(captured.reasoningEffort, 'low')
   assert.equal(captured.tools, undefined)
   assert.match(captured.system, /8000 characters/)
-  assert.match(captured.system, /4096 characters/)
+  assert.match(captured.system, /8192 characters/)
+  assert.match(captured.system, /8192 tokens/)
+  assert.match(captured.system, /thinking tokens share this budget/)
   assert.equal(captured.messages[0].content[0].type, 'text')
   assert.equal(captured.messages[0].content[1].type, 'image')
 })
@@ -131,6 +133,19 @@ test('non-vision and provider failures downgrade to skipped', async () => {
   assert.equal(failure.status, 'skipped')
   assert.equal(failure.reason, 'provider_error')
   assert.match(failure.message, /RATE_LIMIT/)
+
+  const truncated = await runReview({
+    ...base,
+    maxTokens: 512,
+    llm: {
+      resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model, inputModalities: ['text', 'image'] }),
+      stream: () => textStream('', 'max-tokens'),
+    },
+  })
+  assert.equal(truncated.status, 'skipped')
+  assert.equal(truncated.reason, 'truncated')
+  assert.match(truncated.message, /512/)
+  assert.match(truncated.message, /推理 token/)
 
   const tooLong = await runReview({
     ...base,
