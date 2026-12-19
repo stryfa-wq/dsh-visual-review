@@ -11,6 +11,8 @@ export function createReviewRuntime({ ctx, config }) {
   let pendingStarts = 0
   let consecutiveFailures = 0
   let circuitOpenUntil = 0
+  let preflightFailures = 0
+  let preflightOpenUntil = 0
 
   const warn = (text, error) => {
     ctx.logger?.warn?.(`visual-review: ${text}: ${redactError(error instanceof Error ? error.message : error)}`)
@@ -42,10 +44,39 @@ export function createReviewRuntime({ ctx, config }) {
     }
   }
 
+  function preflightBlocked(now = Date.now()) {
+    if (preflightOpenUntil === 0) return null
+    if (preflightOpenUntil > now) {
+      return skip('loop_guard', '连续无效/空评审提交过多，已暂时暂停提交；不要循环重试，先补齐截图与上下文并继续本地工作', {
+        loop_guard: true,
+        retry_after_ms: preflightOpenUntil - now,
+      })
+    }
+    preflightOpenUntil = 0
+    preflightFailures = 0
+    return null
+  }
+
+  function preflightFailure(reason, message) {
+    preflightFailures += 1
+    let loopGuard = false
+    if (preflightFailures >= config.circuitBreakerThreshold) {
+      preflightOpenUntil = Date.now() + Math.min(config.circuitCooldownMs, 30000)
+      preflightFailures = 0
+      loopGuard = true
+    }
+    const suffix = loopGuard
+      ? '连续无效提交过多，已短暂暂停评审；先补齐数据/配置并继续本地，不要循环重试'
+      : '本次未调用云端；不要立即重试，补齐数据/配置后继续本地'
+    return skip(reason, `${message}。${suffix}`, { loop_guard: loopGuard })
+  }
+
   async function submit(rawArgs, exec) {
     if (!config.enabled) return skip('disabled', 'visual-review 未启用')
     const blocked = circuitBlocked()
     if (blocked) return blocked
+    const loopBlocked = preflightBlocked()
+    if (loopBlocked) return loopBlocked
     if (!config.provider || !config.model) {
       return skip('not_configured', '尚未配置 provider/model')
     }
@@ -58,7 +89,7 @@ export function createReviewRuntime({ ctx, config }) {
       }
     }
     if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
-      return skip('invalid_input', '参数必须是对象')
+      return preflightFailure('invalid_input', '参数必须是对象')
     }
     const jobs = ctx.get?.('jobs') ?? ctx.jobs
     if (!jobs || typeof jobs.start !== 'function') {
@@ -68,9 +99,11 @@ export function createReviewRuntime({ ctx, config }) {
     try {
       const cwd = exec?.agent?.session?.header?.cwd || process.cwd()
       const loaded = await loadImages(rawArgs.images, config, cwd)
-      if (!loaded.ok) return skip(loaded.reason, loaded.message)
+      if (!loaded.ok) return preflightFailure(loaded.reason, loaded.message)
       const input = buildReviewInput(rawArgs, loaded.images, config)
-      if (!input.ok) return skip(input.reason, input.message)
+      if (!input.ok) return preflightFailure(input.reason, input.message)
+      preflightFailures = 0
+      preflightOpenUntil = 0
       const jobId = jobs.start({
         kind: 'visual-review',
         label: `visual review: ${input.page} (${loaded.images.length} image${loaded.images.length > 1 ? 's' : ''})`,
@@ -179,6 +212,8 @@ export function createReviewRuntime({ ctx, config }) {
       activeJobs: active.size,
       consecutiveFailures,
       circuitOpenUntil,
+      preflightFailures,
+      preflightOpenUntil,
     }
   }
 

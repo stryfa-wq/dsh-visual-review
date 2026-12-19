@@ -17,6 +17,14 @@ export function buildReviewInput(rawArgs, images, config) {
   for (const parsed of [page, spec, designTokens, rubric]) {
     if (!parsed.ok) return parsed
   }
+  const contextChars = spec.value.length + designTokens.value.length + rubric.value.length
+  if (contextChars === 0) {
+    return {
+      ok: false,
+      reason: 'empty_review_input',
+      message: '拒绝提交空评审：至少需要 spec、designTokens 或 rubric 之一，否则不调用云端',
+    }
+  }
   const total = page.value.length + spec.value.length + designTokens.value.length + rubric.value.length
   if (total > config.maxInputChars) {
     return {

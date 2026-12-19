@@ -81,6 +81,9 @@ test('review input uses character budgets and never includes absolute image path
     assert.equal(tooLarge.ok, false)
     assert.equal(tooLarge.reason, 'input_too_large')
     assert.match(tooLarge.message, /1024/)
+    const empty = buildReviewInput({ page: 'ingest' }, images, small)
+    assert.equal(empty.ok, false)
+    assert.equal(empty.reason, 'empty_review_input')
   } finally {
     await fixture.cleanup()
   }

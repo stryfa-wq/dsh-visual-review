@@ -107,6 +107,11 @@ test('over-limit input is skipped before job creation; concurrent submit returns
     )
     assert.equal(tooLarge.status, 'skipped')
     assert.equal(tooLarge.reason, 'input_too_large')
+    assert.equal(tooLarge.retryable, false)
+    assert.equal(harness.jobs.size, 0)
+    const empty = await tool.execute({ images: [fixture.imagePath] }, execFor(fixture))
+    assert.equal(empty.status, 'skipped')
+    assert.equal(empty.reason, 'empty_review_input')
     assert.equal(harness.jobs.size, 0)
 
     const first = await tool.execute({ images: [fixture.imagePath], spec: 'small' }, execFor(fixture))
@@ -154,6 +159,20 @@ test('timeout fails open, circuit opens, and plugin disposal cancels active revi
     const blocked = await tool.execute({ images: [fixture.imagePath], spec: 'spec' }, execFor(fixture))
     assert.equal(blocked.status, 'skipped')
     assert.equal(blocked.reason, 'circuit_open')
+
+    const guardHarness = createHarness(enabledConfig(fixture, { circuitBreakerThreshold: 1 }))
+    const guardTool = guardHarness.tools.get('visual_review_submit')
+    const invalid = await guardTool.execute({ images: [] }, execFor(fixture))
+    assert.equal(invalid.status, 'skipped')
+    assert.equal(invalid.reason, 'no_images')
+    assert.equal(invalid.retryable, false)
+    assert.equal(invalid.loop_guard, true)
+    const loopBlocked = await guardTool.execute({ images: [] }, execFor(fixture))
+    assert.equal(loopBlocked.status, 'skipped')
+    assert.equal(loopBlocked.reason, 'loop_guard')
+    assert.equal(loopBlocked.loop_guard, true)
+    assert.equal(guardHarness.jobs.size, 0)
+    guardHarness.dispose()
 
     const secondHarness = createHarness(
       enabledConfig(fixture, { timeoutMs: 5000 }),

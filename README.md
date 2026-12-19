@@ -13,6 +13,8 @@ The local model keeps implementation ownership. This plugin sends bounded screen
 - Explicit input limits: allowlisted real paths, image count/bytes, magic-byte type checks, total text character cap.
 - Explicit output limits: fixed JSON schema, field lengths, issue count, output character cap, and `maxTokens`.
 - Fail-open: timeout, missing vision capability, provider error, invalid JSON, busy state, or circuit-open all return `skipped`/`busy`; local work continues.
+- Empty-data guard: at least one valid screenshot and at least one non-empty `spec` / `designTokens` / `rubric` is required; otherwise the call returns `skipped/empty_review_input` without contacting the cloud.
+- Loop guard: repeated invalid/empty submissions return `retryable: false` and temporarily enter `loop_guard` instead of retrying forever.
 - Disabled by default (`enabled: false`), so installing it does not change the active tool catalog until configured.
 
 > `dsh-experimental-auto-review` reviews tool calls for permission safety. This plugin reviews UI screenshots and content quality.
@@ -79,6 +81,8 @@ Keep `allowedImageDirs` narrow (for example, `reports/screenshots`). An empty li
 | `circuitCooldownMs` | `600000` | 1000–86400000 |
 
 Input limits are written into the tool description and parameter schema. Output character limits are included in the reviewer system prompt and enforced locally. Oversized inputs are rejected as `skipped` before any model request.
+
+No cloud request is made when `images` is empty or when `spec`, `designTokens`, and `rubric` are all empty. Each `skipped` response is marked `retryable: false`; repeated invalid submissions trip a temporary `loop_guard`.
 
 ## Usage
 

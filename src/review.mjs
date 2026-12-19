@@ -2,7 +2,7 @@ import { buildReviewSystemPrompt } from './prompt.mjs'
 import { parseReviewText } from './review-schema.mjs'
 
 function skipped(reason, message, extra = {}) {
-  return { status: 'skipped', reason, message, ...extra }
+  return { status: 'skipped', reason, message, retryable: false, ...extra }
 }
 
 export function redactError(message) {

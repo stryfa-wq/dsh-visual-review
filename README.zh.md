@@ -12,6 +12,8 @@
 - 工具 description、参数限制和 reviewer system prompt 都内置完整引导；本地模型即使没有加载 skill 也能按工具说明正确使用。
 - 输入硬限制：图片目录白名单（realpath 防符号链接逃逸）、图片数量/单张/总量、PNG/JPEG/WebP/GIF magic bytes、总文本字符上限。
 - 输出硬限制：固定 JSON schema、字段长度、问题总数、输出字符上限和 `maxTokens`；不合法就降级为 `skipped`。
+- 空数据门禁：必须至少 1 张有效截图，且 `spec` / `designTokens` / `rubric` 至少一项非空；否则直接 `skipped/empty_review_input`，不调用云端。
+- 死循环保护：连续无效/空提交触发临时 `loop_guard`，返回 `retryable: false`，不要连续重试。
 - Fail-open：超时、网络错误、模型不支持图片、输出不合法、并发已满、连续失败熔断，都不会阻塞本地流程。
 - 默认 `enabled: false`，未启用不注册任何工具；启用后才进入工具目录。
 
@@ -90,6 +92,8 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 
 输入字符限制同时写入工具的 `description`/字段 schema；输出字符限制写入 reviewer system prompt，并强制校验实际返回的 JSON。超限直接 `skipped`，不会发超长请求。
 
+发送云端前还要求：`images` 至少一张有效截图，且 `spec`、`designTokens`、`rubric` 至少一项非空内容；缺任一项都不会调用云端。
+
 ## 使用
 
 1. 用 Playwright / Flutter golden 生成脱敏截图，保存到 `allowedImageDirs` 内。
@@ -150,7 +154,7 @@ dsh plugin --profile web add "github:stryfa-wq/dsh-visual-review"
 |---|---|---|
 | `running` | 已启动后台任务 | 继续本地工作，稍后用 `visual_review_result` 读取 |
 | `ok` | 评审成功，JSON 已校验 | 先修 `blocking`，最多再评审 2 轮 |
-| `skipped` | 未配置/输入超限/无图片能力/超时/网络或输出错误/熔断 | 记录原因，继续本地实现 |
+| `skipped` | 未配置/空数据/输入超限/无图片能力/超时/网络或输出错误/熔断/`loop_guard` | 记录原因，继续本地实现，不立即重试 |
 | `busy` | 已有评审任务在运行 | 继续本地工作，稍后读已有 `job_id` |
 
 ## 模型切换
